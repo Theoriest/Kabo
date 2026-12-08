@@ -33,7 +33,9 @@ Request:
   "password": "duka2026",
   "full_name": "Wanjiku Kamau",
   "phone": "+254712345678",
-  "role": "owner"
+  "role": "owner",
+  "shop_name": "Mama Njeri's Duka",
+  "kra_pin": "P051234567X"
 }
 ```
 
@@ -44,6 +46,8 @@ Request:
 | `full_name` | yes | 1–120 chars |
 | `phone` | no | E.164 (e.g. `+254712345678`); kept for future phone-OTP 2FA |
 | `role` | no | `owner` (default — the shop owner signs up first) or `attendant` |
+| `shop_name` | no | creates the shop in the same flow and makes the user its owner |
+| `kra_pin` | no | the shop's KRA PIN, stored for receipts and tax guidance |
 
 Response `201`:
 
@@ -52,15 +56,19 @@ Response `201`:
   "ok": true,
   "data": {
     "user": { "id": "…", "email": "owner@duka.co.ke", "role": "owner", "full_name": "…", "phone": "+254712345678" },
+    "shop": { "shop_id": "…", "name": "Mama Njeri's Duka", "role": "owner" },
     "session": { "access_token": "…", "refresh_token": "…", "token_type": "bearer", "expires_in": 3600, "expires_at": 1796709443 }
   }
 }
 ```
 
-Errors: `400` validation / weak password, `409 email_taken`.
+Errors: `400` validation / weak password, `409 email_taken`,
+`400 shop_setup_failed` (account is created but shop setup failed —
+retry with `create_shop` via the database API).
 
 Side effects: creates the `auth.users` row and, via trigger, the
-`public.profiles` row. The returned JWT carries `app_role`.
+`public.profiles` row; with `shop_name`, also the `public.shops` row and
+the owner `public.members` row. The returned JWT carries `app_role`.
 
 ## POST /login — sign in
 

@@ -88,9 +88,10 @@ Sign-up and login are exposed as Edge Functions (see
   - For local testing without a provider, uncomment `auth.sms.test_otp` in
     `supabase/config.jsonc` instead.
 
-Roles: every user is an **owner** or an **attendant** (see the database
-schema docs). Owners get full access; attendants get sales and stock intake
-only. Row-level security keeps each shop's data visible only to its members.
+Roles: every user is an **owner** or an **attendant** (see the
+[database schema docs](docs/database.md)). Owners get full access;
+attendants get sales and stock intake only. Row-level security keeps each
+shop's data visible only to its members.
 
 ## Git workflow
 

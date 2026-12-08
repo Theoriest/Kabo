@@ -1,11 +1,13 @@
 // POST /functions/v1/signup — create a Kabo account.
 //
-// Body: { email, password, full_name, phone?, role? }
+// Body: { email, password, full_name, phone?, role?, shop_name?, kra_pin? }
 //   - role defaults to 'owner' (the shop owner signs up first);
 //     'attendant' accounts are normally invited by an owner later.
 //   - phone is optional and stored for the future phone-OTP 2FA.
+//   - shop_name is optional: when given, the shop is created and the new
+//     user becomes its owner (shop setup in the same transaction).
 //
-// Returns the new user and an active session (auto sign-in).
+// Returns the new user, the shop (if requested) and an active session.
 import { corsHeaders, handleOptions } from "../_shared/cors.ts";
 import {
   failure,
@@ -42,6 +44,8 @@ Deno.serve((req) => {
     const role = validateRole(
       optionalString(body, "role", { max: 20 }),
     );
+    const shopName = optionalString(body, "shop_name", { max: 120 });
+    const kraPin = optionalString(body, "kra_pin", { max: 20 });
 
     const admin = serviceClient();
     const { data: created, error: createError } = await admin.auth.admin
@@ -70,6 +74,24 @@ Deno.serve((req) => {
 
     const user = created.user;
 
+    // Shop setup: when a shop name is given, create the shop and make the
+    // new user its owner in the same flow.
+    let shop: Record<string, unknown> | null = null;
+    if (shopName) {
+      const { data: shopData, error: shopError } = await admin.rpc(
+        "create_shop",
+        {
+          p_name: shopName,
+          p_owner_user_id: user.id,
+          p_kra_pin: kraPin ?? null,
+        },
+      );
+      if (shopError) {
+        return failure("shop_setup_failed", shopError.message, 400);
+      }
+      shop = shopData as Record<string, unknown>;
+    }
+
     // Auto sign-in so the client can go straight to the app.
     const { data: sessionData, error: signInError } = await anonClient().auth
       .signInWithPassword({ email, password });
@@ -79,6 +101,7 @@ Deno.serve((req) => {
       return success(
         {
           user: { id: user.id, email: user.email, role, full_name: fullName },
+          shop,
           session: null,
           message: "Account created; sign in at /functions/v1/login",
         },
@@ -96,6 +119,7 @@ Deno.serve((req) => {
           full_name: fullName,
           phone: phone ?? null,
         },
+        shop,
         session: {
           access_token: session.access_token,
           refresh_token: session.refresh_token,

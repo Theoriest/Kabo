@@ -26,8 +26,8 @@ STAMP="$(date +%s)"
 EMAIL="smoke-$STAMP@kabo.test"
 PASSWORD="smoke1234"
 
-check() { # check <name> <expected_status> <actual_status> <body>
-  local name="$1" want="$2" got="$3" body="$4"
+check() { # check <name> <expected_status> <actual_status> [body]
+  local name="$1" want="$2" got="$3" body="${4:-}"
   if [ "$want" = "$got" ]; then
     PASS=$((PASS + 1))
     echo "PASS  $name ($got)"
@@ -49,12 +49,14 @@ post() { # post <function> <json> [token] -> "status\nbody"
 
 echo "== Kabo auth API smoke test against $FN =="
 
-# 1. signup — happy path
-RESP="$(post signup "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\",\"full_name\":\"Smoke Test\",\"role\":\"owner\"}")"
+# 1. signup — happy path (with shop setup)
+RESP="$(post signup "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\",\"full_name\":\"Smoke Test\",\"role\":\"owner\",\"shop_name\":\"Smoke Duka\"}")"
 STATUS="$(echo "$RESP" | tail -1)"
 BODY="$(echo "$RESP" | sed '$d')"
 check "signup creates account + session" 201 "$STATUS" "$BODY"
 TOKEN="$(echo "$BODY" | python3 -c 'import sys,json; print(json.load(sys.stdin)["data"]["session"]["access_token"])' 2>/dev/null || true)"
+SHOP_ID="$(echo "$BODY" | python3 -c 'import sys,json; print(json.load(sys.stdin)["data"]["shop"]["shop_id"])' 2>/dev/null || true)"
+check "signup sets up the shop" "uuid" "$(echo "$SHOP_ID" | python3 -c 'import sys,uuid; uuid.UUID(sys.stdin.read().strip()); print("uuid")' 2>/dev/null || echo missing)"
 
 # 2. signup — duplicate email
 RESP="$(post signup "{\"email\":\"$EMAIL\",\"password\":\"$PASSWORD\",\"full_name\":\"Dup\"}")"
