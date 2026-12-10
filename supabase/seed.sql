@@ -16,6 +16,11 @@ create extension if not exists pgcrypto with schema extensions;
 insert into auth.users (
   instance_id, id, aud, role, email, encrypted_password,
   email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+  -- GoTrue writes empty strings (not NULL) for its token columns and
+  -- cannot scan NULLs back — without these the seeded users cannot log in.
+  confirmation_token, recovery_token, email_change, email_change_token_new,
+  email_change_token_current, phone_change, phone_change_token,
+  reauthentication_token,
   created_at, updated_at
 ) values (
   '00000000-0000-0000-0000-000000000000',
@@ -26,6 +31,7 @@ insert into auth.users (
   now(),
   '{"provider":"email","providers":["email"]}',
   '{"full_name":"Mama Njeri","role":"owner","phone":"+254700000001"}',
+  '', '', '', '', '', '', '', '',
   now(), now()
 ), (
   '00000000-0000-0000-0000-000000000000',
@@ -36,6 +42,7 @@ insert into auth.users (
   now(),
   '{"provider":"email","providers":["email"]}',
   '{"full_name":"Kiprotich","role":"attendant","phone":"+254700000002"}',
+  '', '', '', '', '', '', '', '',
   now(), now()
 )
 on conflict (id) do nothing;
