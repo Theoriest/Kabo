@@ -97,7 +97,9 @@ The CRUD operations on stock (the movement ledger and product catalogue)
 are defined in [`docs/stock-crud.md`](docs/stock-crud.md), including the
 security model for exposing them directly through PostgREST. Issued
 documents (receipts, invoices) are covered by
-[`docs/receipts.md`](docs/receipts.md).
+[`docs/receipts.md`](docs/receipts.md), and the shop-to-shop delivery
+flow (QR invoice → accept → pay) by
+[`docs/supply-orders.md`](docs/supply-orders.md).
 
 ## Git workflow
 
