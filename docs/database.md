@@ -10,6 +10,9 @@ source of truth is the migrations in [`supabase/migrations/`](../supabase/migrat
 | `20261208050000_business_schema.sql` | shops, members, products, stock_movements, sales, sale_items, payments, expenses |
 | `20261208050100_rls_policies.sql` | row-level security and membership helpers |
 | `20261208050200_business_functions.sql` | create_shop, create_sale, record_stock_movement, pnl, product_stock |
+| `20261210000000_stock_crud_support.sql` | product_stock_history, product update guard, delete_product |
+| `20261210000001_guard_payment_updates.sql` | payment rows: reference-only updates |
+| `20261210010000_receipts_and_templates.sql` | receipts, receipt_templates, issue_receipt (see [receipts.md](receipts.md)) |
 
 Apply with `supabase db reset` (local) — it runs migrations then
 [`supabase/seed.sql`](../supabase/seed.sql).

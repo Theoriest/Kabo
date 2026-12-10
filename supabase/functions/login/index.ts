@@ -114,6 +114,15 @@ Deno.serve((req) => {
     });
 
     if (error || !data.session) {
+      // Do not mask server-side failures as bad credentials — a 500 from
+      // the auth service means "try again", not "wrong password".
+      if (error && (error.status ?? 500) >= 500) {
+        return failure(
+          "auth_unavailable",
+          "The auth service could not complete the sign-in. Try again.",
+          503,
+        );
+      }
       return failure(
         "invalid_credentials",
         // Deliberately vague: do not reveal whether the email exists.

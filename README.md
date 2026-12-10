@@ -95,7 +95,9 @@ shop's data visible only to its members.
 
 The CRUD operations on stock (the movement ledger and product catalogue)
 are defined in [`docs/stock-crud.md`](docs/stock-crud.md), including the
-security model for exposing them directly through PostgREST.
+security model for exposing them directly through PostgREST. Issued
+documents (receipts, invoices) are covered by
+[`docs/receipts.md`](docs/receipts.md).
 
 ## Git workflow
 
