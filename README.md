@@ -99,7 +99,8 @@ security model for exposing them directly through PostgREST. Issued
 documents (receipts, invoices) are covered by
 [`docs/receipts.md`](docs/receipts.md), and the shop-to-shop delivery
 flow (QR invoice → accept → pay) by
-[`docs/supply-orders.md`](docs/supply-orders.md).
+[`docs/supply-orders.md`](docs/supply-orders.md), and shop credit
+(the duka book) by [`docs/credit.md`](docs/credit.md).
 
 ## Git workflow
 
