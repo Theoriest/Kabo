@@ -93,6 +93,10 @@ Roles: every user is an **owner** or an **attendant** (see the
 attendants get sales and stock intake only. Row-level security keeps each
 shop's data visible only to its members.
 
+The CRUD operations on stock (the movement ledger and product catalogue)
+are defined in [`docs/stock-crud.md`](docs/stock-crud.md), including the
+security model for exposing them directly through PostgREST.
+
 ## Git workflow
 
 Work happens on short-lived branches that merge back to `main` with
