@@ -24,3 +24,7 @@ build/
 
 # LibreOffice lock files
 .~lock.*
+
+# Editor swap files
+.*.swp
+.*.kate-swp
