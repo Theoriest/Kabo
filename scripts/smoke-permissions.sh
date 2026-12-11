@@ -77,7 +77,8 @@ expect_fail "attendant cannot read the P&L" "only shop owners can view financial
 check "attendant records stock intake" "yes" "$(as_user "$ATTENDANT" "attendant" "select case when record_stock_movement('$SHOP', (select id from products where shop_id='$SHOP' limit 1), 'intake', 1, null, 'matrix control') ->> 'movement_id' is not null then 'yes' else 'no' end;")"
 
 # ---- Edge Function checks (skipped when not serving) ----------------
-if ! curl -s -o /dev/null --max-time 3 "$SUPABASE_URL/functions/v1/sms-send" -X OPTIONS; then
+probe_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$SUPABASE_URL/functions/v1/sms-send" -X OPTIONS)
+if [ "$probe_code" -lt 200 ] || [ "$probe_code" -ge 500 ]; then
   echo "SKIP  function checks (functions not serving on $SUPABASE_URL)"
   echo
   echo "== Result: $PASS passed, $FAIL failed =="

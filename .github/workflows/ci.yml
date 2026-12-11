@@ -36,6 +36,7 @@ jobs:
           ./scripts/smoke-supply.sh
           ./scripts/smoke-credit.sh
           ./scripts/smoke-platform.sh
+          ./scripts/smoke-permissions.sh
 
       - name: API and integration stub tests
         run: |

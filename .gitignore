@@ -21,3 +21,6 @@ build/
 # Editors
 .vscode/
 .idea/
+
+# LibreOffice lock files
+.~lock.*

@@ -87,6 +87,8 @@ expect_fail "receipts cannot be deleted" "immutable" "$OWNER" "owner" \
   "delete from receipts where id='$RECEIPT1_ID';"
 
 # ---- templates are owner-managed ----
+# Clear any default from a previous run (one default per shop is a rule).
+as_user "$OWNER" "owner" "update receipt_templates set is_default = false where shop_id='$SHOP';" >/dev/null
 TPL=$(as_user "$OWNER" "owner" "insert into receipt_templates (shop_id, name, config, paper_width_mm, language, is_default) values ('$SHOP', 'Classic 80mm', '{\"footer_lines\":[\"Karibu tena\"]}'::jsonb, 80, 'sw', true) returning id;")
 check "owner creates a template" "uuid" "$(echo "$TPL" | python3 -c 'import sys,uuid; uuid.UUID(sys.stdin.read().strip()); print("uuid")' 2>/dev/null || echo missing)"
 expect_fail "attendant cannot create templates" "row-level security" "$ATTENDANT" "attendant" \
@@ -105,7 +107,8 @@ SEEN=$(as_user "$OUTSIDER" "owner" "select count(*) from receipts where shop_id=
 check "outsider sees no receipts" "0" "$SEEN"
 
 # ---- Edge Function render (skipped when functions are not serving) ----
-if curl -s -o /dev/null --max-time 3 "$SUPABASE_URL/functions/v1/receipt-render" -X OPTIONS; then
+probe_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$SUPABASE_URL/functions/v1/receipt-render" -X OPTIONS)
+if [ "$probe_code" -ge 200 ] && [ "$probe_code" -lt 500 ]; then
   ANON="$(supabase status -o env 2>/dev/null | grep '^ANON_KEY=' | cut -d= -f2- | tr -d '"')"
   TOKEN=$(curl -s -X POST "$SUPABASE_URL/functions/v1/login" \
     -H "apikey: $ANON" -H "Content-Type: application/json" \
