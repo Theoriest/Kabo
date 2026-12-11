@@ -19,6 +19,7 @@ source of truth is the migrations in [`supabase/migrations/`](../supabase/migrat
 | `20261210030001_credit_functions.sql` | credit sales, record_repayment, statements/balances (see [credit.md](credit.md)) |
 | `20261210040000_integration_tables.sql` | payment_requests (STK audit), outbound_messages (SMS cost log) — see [integrations.md](integrations.md) |
 | `20261211000000_storage_buckets.sql` | storage buckets + shop-scoped object policies (see [deployment.md](deployment.md)) |
+| `20261211010000_permission_tightening.sql` | expenses + pnl owner-only (see [permissions.md](permissions.md)) |
 
 Apply with `supabase db reset` (local) — it runs migrations then
 [`supabase/seed.sql`](../supabase/seed.sql).

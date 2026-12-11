@@ -26,8 +26,9 @@ Two surfaces:
   columns (`max_rows: 1000` server-side).
 - **Idempotency**: every sale carries `client_uuid`; replaying a queued
   offline operation is a no-op (`"replayed": true`).
-- **Roles**: `owner` / `attendant` — marked per endpoint where they
-  differ (everything else: any member).
+- **Roles**: `owner` / `attendant` — the authoritative matrix lives in
+  [`docs/permissions.md`](permissions.md) (who may call what, and where
+  it is enforced).
 - **Errors** worth special handling: `401` re-login, `503 *_disabled`
   integration not yet activated, `insufficient stock` / `exceeds the
   outstanding balance` → show message on screen.

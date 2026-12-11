@@ -77,6 +77,14 @@ Deno.serve((req) => {
     } else if (event === "daily_summary") {
       messages = await composeDailySummary(shopId);
     } else {
+      // Custom messages cost money per send — owner-only (role matrix).
+      if (member.role !== "owner") {
+        throw new ApiFailure(
+          "forbidden",
+          "only shop owners can send custom messages",
+          403,
+        );
+      }
       const to = validatePhone(requireString(body, "to", { max: 20 }));
       const message = requireString(body, "message", { min: 1, max: 480 });
       messages = [
