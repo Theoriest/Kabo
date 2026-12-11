@@ -102,7 +102,9 @@ flow (QR invoice → accept → pay) by
 [`docs/supply-orders.md`](docs/supply-orders.md), and shop credit
 (the duka book) by [`docs/credit.md`](docs/credit.md). The external
 integrations (M-Pesa, SMS, AI — all ready and waiting for credentials)
-are documented in [`docs/integrations.md`](docs/integrations.md).
+are documented in [`docs/integrations.md`](docs/integrations.md), and
+the path to hosted production in
+[`docs/deployment.md`](docs/deployment.md).
 
 ## Git workflow
 
