@@ -1,0 +1,1498 @@
+openapi: 3.1.0
+info:
+  title: Kabo API
+  version: 1.0.0
+  summary: Bookkeeping, stock and business guidance for Kenyan micro-retailers.
+  description: |
+    The official Kabo backend contract for the PWA.
+
+    Two surfaces:
+    * **PostgREST + RPC** (`/rest/v1/...`) — data reads/writes and business
+      operations. Row-level security scopes everything to the caller's shop.
+    * **Edge Functions** (`/functions/v1/...`) — auth documents, receipt
+      rendering, M-Pesa, SMS and the AI assistant.
+
+    Conventions:
+    * Send `apikey: <SUPABASE_ANON_KEY>` and `Authorization: Bearer <access_token>`
+      on every request (exceptions are marked per endpoint).
+    * Edge Functions answer with an envelope `{ "ok": true, "data": … }` or
+      `{ "ok": false, "error": { "code", "message" } }`.
+    * PostgREST returns rows/JSON directly; raised SQL errors come back as
+      `{ "message", "code": "P0001" }`.
+    * Roles: `owner` and `attendant` — see docs/permissions.md for the
+      authoritative matrix. Denied UPDATE/DELETE silently affect zero rows.
+
+    Reference docs: `docs/api-endpoints.md`, `docs/permissions.md`.
+  license:
+    name: Proprietary
+servers:
+  - url: "{api_base}"
+    variables:
+      api_base:
+        default: http://127.0.0.1:54321
+        description: Local Supabase stack, or your hosted project URL.
+tags:
+  - { name: Auth, description: Accounts, sessions, 2FA }
+  - { name: Catalog & Stock, description: Products and the append-only stock ledger }
+  - { name: POS, description: Sales at the counter }
+  - { name: Customers & Credit, description: The duka book }
+  - { name: Supply Orders, description: Shop-to-shop deliveries (QR invoice flow) }
+  - { name: Receipts, description: Immutable documents and rendering }
+  - { name: Payments, description: M-Pesa STK Push }
+  - { name: SMS, description: Messages, alerts and daily summaries }
+  - { name: AI Assistant, description: Business guidance }
+  - { name: Reports, description: P&L and balances }
+
+security:
+  - apikey: []
+    bearerAuth: []
+
+paths:
+  # ============================ AUTH =============================
+  /functions/v1/signup:
+    post:
+      tags: [Auth]
+      summary: Create an account (and optionally the first shop)
+      security: [{ apikey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SignupRequest" }
+      responses:
+        "201":
+          description: Account created, session returned (auto sign-in).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SignupResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: email_taken — an account with this email exists.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /functions/v1/login:
+    post:
+      tags: [Auth]
+      summary: Sign in (email+password active; phone+OTP ready and waiting)
+      security: [{ apikey: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/LoginEmailRequest"
+                - $ref: "#/components/schemas/LoginPhoneRequest"
+      responses:
+        "200":
+          description: Session and profile.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LoginResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/IntegrationDisabled" }
+  /functions/v1/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the current session server-side
+      responses:
+        "200":
+          description: Signed out.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      signed_out: { type: boolean }
+                      user_id: { type: string, format: uuid }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /functions/v1/phone-2fa:
+    post:
+      tags: [Auth]
+      summary: Phone OTP second factor (status live; the rest ready and waiting)
+      description: |
+        `action` selects the step:
+        * `status` — factors + assurance level (works today)
+        * `enroll` / `challenge` / `verify` / `unenroll` — gated on the SMS channel.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Phone2faRequest" }
+      responses:
+        "200":
+          description: Action result.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataEnvelope" }
+        "201":
+          description: Factor enrolled, OTP sent.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/IntegrationDisabled" }
+
+  # ====================== CATALOG & STOCK ========================
+  /rest/v1/product_stock:
+    get:
+      tags: [Catalog & Stock]
+      summary: Products with derived stock (on_hand, low_stock)
+      parameters:
+        - { $ref: "#/components/parameters/ShopId" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Offset" }
+        - { $ref: "#/components/parameters/Order" }
+        - name: low_stock
+          in: query
+          description: "Filter low-stock items: `low_stock=is.true`"
+          schema: { type: string }
+        - name: barcode
+          in: query
+          description: "Scanner lookup: `barcode=eq.6001240100011`"
+          schema: { type: string }
+      responses:
+        "200":
+          description: Rows of products with derived stock.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ProductStockRow" }
+  /rest/v1/product_stock_history:
+    get:
+      tags: [Catalog & Stock]
+      summary: Stock ledger with running balance (audit trail)
+      parameters:
+        - name: product_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: movement_type
+          in: query
+          description: "intake | sale | adjustment (`movement_type=eq.intake`)"
+          schema: { type: string }
+        - name: created_at
+          in: query
+          description: "Date filter (`created_at=gte.2026-12-01`)"
+          schema: { type: string }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Order" }
+      responses:
+        "200":
+          description: Ledger rows with `running_on_hand`.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/StockMovementRow" }
+  /rest/v1/products:
+    get:
+      tags: [Catalog & Stock]
+      summary: Catalogue rows
+      parameters:
+        - { $ref: "#/components/parameters/ShopId" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Offset" }
+      responses:
+        "200":
+          description: Product rows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Product" }
+    post:
+      tags: [Catalog & Stock]
+      summary: Add a product (member)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProductCreate" }
+      responses:
+        "201": { description: "Created (Prefer: return=representation returns the row)." }
+        "409": { description: Duplicate barcode in this shop. }
+  /rest/v1/products/{productId}:
+    parameters:
+      - name: productId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Catalog & Stock]
+      summary: Update a product
+      description: |
+        `name`, `unit`, `reorder_level` — any member.
+        `selling_price`, `cost_price`, `barcode`, `is_active` — **owner only**.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProductUpdate" }
+      responses:
+        "204": { description: Updated (zero rows changed means denied or unknown id). }
+        "400":
+          description: "only shop owners can change product prices, barcode or active status"
+  /rest/v1/rpc/record_stock_movement:
+    post:
+      tags: [Catalog & Stock]
+      summary: Stock intake (member) or manual adjustment (owner)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RecordStockMovementRequest" }
+      responses:
+        "200":
+          description: Movement recorded.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StockMovementResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /rest/v1/rpc/delete_product:
+    post:
+      tags: [Catalog & Stock]
+      summary: Hard-delete a product (owner, zero movements only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_product_id]
+              properties:
+                p_product_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  product_id: { type: string, format: uuid }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  # ============================ POS ==============================
+  /rest/v1/rpc/create_sale:
+    post:
+      tags: [POS]
+      summary: The atomic sale (items + payment + stock + receipt)
+      description: |
+        One transaction: validates stock, writes sale, items, ledger
+        movements, payment (unless `credit`) and issues the receipt.
+        `p_client_uuid` makes offline replays no-ops.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateSaleRequest" }
+      responses:
+        "200":
+          description: Sale written (or replayed).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CreateSaleResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /rest/v1/sales:
+    get:
+      tags: [POS]
+      summary: Sale history
+      parameters:
+        - { $ref: "#/components/parameters/ShopId" }
+        - name: sold_at
+          in: query
+          description: "Range filter (`sold_at=gte.2026-12-01`)"
+          schema: { type: string }
+        - name: customer_id
+          in: query
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Order" }
+      responses:
+        "200":
+          description: Sale rows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Sale" }
+    patch:
+      tags: [POS]
+      summary: Update a sale — only `mpesa_reference` is editable
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: "Filter: `id=eq.<uuid>`"
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mpesa_reference: { type: string, maxLength: 60 }
+      responses:
+        "204": { description: "Updated (other fields raise: only mpesa_reference can be updated on a sale)." }
+  /rest/v1/sale_items:
+    get:
+      tags: [POS]
+      summary: Receipt lines (line_total, line_profit are generated)
+      parameters:
+        - name: sale_id
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Line items.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/SaleItem" }
+
+  # =================== CUSTOMERS & CREDIT ========================
+  /rest/v1/customers:
+    get:
+      tags: [Customers & Credit]
+      summary: Customer list
+      parameters:
+        - { $ref: "#/components/parameters/ShopId" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Customer rows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Customer" }
+    post:
+      tags: [Customers & Credit]
+      summary: Add a customer (member)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [shop_id, name]
+              properties:
+                shop_id: { type: string, format: uuid }
+                name: { type: string, maxLength: 120 }
+                phone: { type: string, example: "+254722000001" }
+                notes: { type: string }
+      responses:
+        "201": { description: Created. }
+        "409": { description: Duplicate phone in this shop. }
+  /rest/v1/customers/{customerId}:
+    parameters:
+      - name: customerId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Customers & Credit]
+      summary: Update a customer (member)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                phone: { type: string }
+                notes: { type: string }
+      responses:
+        "204": { description: Updated. }
+    delete:
+      tags: [Customers & Credit]
+      summary: Delete a customer (owner; only without history)
+      responses:
+        "204": { description: "Deleted (customers with sales/repayments are protected by FK)." }
+  /rest/v1/rpc/record_repayment:
+    post:
+      tags: [Customers & Credit]
+      summary: Collect a credit repayment (member) and issue a slip
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RecordRepaymentRequest" }
+      responses:
+        "200":
+          description: Repayment recorded.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RepaymentResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /rest/v1/rpc/customer_statement:
+    post:
+      tags: [Customers & Credit]
+      summary: What the customer owes, with history
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_customer_id]
+              properties:
+                p_customer_id: { type: string, format: uuid }
+                p_from: { type: string, format: date }
+                p_to: { type: string, format: date }
+      responses:
+        "200":
+          description: Statement.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerStatement" }
+  /rest/v1/rpc/customer_balance:
+    post:
+      tags: [Customers & Credit]
+      summary: Current outstanding balance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_customer_id]
+              properties:
+                p_customer_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Numeric balance, e.g. 1445.00"
+          content:
+            application/json:
+              schema: { type: number }
+  /rest/v1/customer_balances:
+    get:
+      tags: [Customers & Credit]
+      summary: The duka book — every customer's balance
+      parameters:
+        - { $ref: "#/components/parameters/ShopId" }
+      responses:
+        "200":
+          description: Balances.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CustomerBalance" }
+
+  # ==================== SUPPLY ORDERS ============================
+  /rest/v1/rpc/create_supply_order:
+    post:
+      tags: [Supply Orders]
+      summary: Draft a delivery invoice from the supplier's catalogue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateSupplyOrderRequest" }
+      responses:
+        "200":
+          description: Draft created with its QR token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SupplyOrderDraft" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /rest/v1/rpc/issue_supply_order:
+    post:
+      tags: [Supply Orders]
+      summary: Stock out + invoice receipt + QR ready (member)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_order_id]
+              properties:
+                p_order_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Issued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SupplyOrderIssued" }
+        "400":
+          description: "insufficient stock, or order not in draft status"
+  /rest/v1/rpc/resolve_supply_order:
+    post:
+      tags: [Supply Orders]
+      summary: The QR scan — binds the receiving shop and returns the invoice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_qr_token, p_shop_id]
+              properties:
+                p_qr_token: { type: string, format: uuid }
+                p_shop_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Order + supplier + invoice lines.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ResolvedSupplyOrder" }
+        "400":
+          description: "already claimed by another shop / your own order / not issued"
+  /rest/v1/rpc/accept_supply_order:
+    post:
+      tags: [Supply Orders]
+      summary: Per-line acceptance — intake + supplier sale + goods-received note
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AcceptSupplyOrderRequest" }
+      responses:
+        "200":
+          description: Accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AcceptSupplyOrderResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /rest/v1/rpc/reject_supply_order:
+    post:
+      tags: [Supply Orders]
+      summary: Reject the delivery — everything returns to the supplier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_order_id]
+              properties:
+                p_order_id: { type: string, format: uuid }
+                p_reason: { type: string }
+      responses:
+        "200":
+          description: Rejected.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  supply_order_id: { type: string, format: uuid }
+                  status: { const: rejected }
+  /rest/v1/rpc/pay_supply_order:
+    post:
+      tags: [Supply Orders]
+      summary: Pay the supplier (owner; manual — STK writes the same rows later)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PaySupplyOrderRequest" }
+      responses:
+        "200":
+          description: Payment recorded; `completed` when fully paid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaySupplyOrderResult" }
+        "400":
+          description: "payment exceeds the outstanding balance / not accepted yet"
+  /rest/v1/rpc/delete_supply_order:
+    post:
+      tags: [Supply Orders]
+      summary: Discard a draft (owner)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_order_id]
+              properties:
+                p_order_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  supply_order_id: { type: string, format: uuid }
+  /rest/v1/supply_order_balances:
+    get:
+      tags: [Supply Orders]
+      summary: Paid / outstanding per order (both shops)
+      parameters:
+        - { $ref: "#/components/parameters/ShopId" }
+      responses:
+        "200":
+          description: Balances.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/SupplyOrderBalance" }
+
+  # ======================= RECEIPTS ==============================
+  /rest/v1/receipts:
+    get:
+      tags: [Receipts]
+      summary: Issued documents (immutable snapshots)
+      parameters:
+        - { $ref: "#/components/parameters/ShopId" }
+        - name: receipt_type
+          in: query
+          description: "sale | supply_invoice | supply_grn | repayment"
+          schema: { type: string }
+        - name: sale_id
+          in: query
+          schema: { type: string, format: uuid }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Order" }
+      responses:
+        "200":
+          description: Receipt rows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Receipt" }
+  /rest/v1/receipt_templates:
+    get:
+      tags: [Receipts]
+      summary: Templates (member)
+      parameters:
+        - { $ref: "#/components/parameters/ShopId" }
+      responses:
+        "200":
+          description: Template rows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ReceiptTemplate" }
+    post:
+      tags: [Receipts]
+      summary: Create a template (owner)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReceiptTemplateCreate" }
+      responses:
+        "201": { description: Created (one default per shop). }
+  /functions/v1/receipt-render:
+    post:
+      tags: [Receipts]
+      summary: Render an issued receipt (html / escpos / pdf)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ReceiptRenderRequest" }
+      responses:
+        "200":
+          description: |
+            HTML returns `text/html`; escpos returns the base64 byte stream
+            in the envelope; pdf returns 501 until a PDF engine lands.
+          content:
+            text/html:
+              schema: { type: string }
+            application/json:
+              schema: { $ref: "#/components/schemas/EscPosResult" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "501": { $ref: "#/components/responses/IntegrationDisabled" }
+
+  # ======================= PAYMENTS ==============================
+  /functions/v1/mpesa-stk:
+    post:
+      tags: [Payments]
+      summary: M-Pesa STK Push (initiate or poll status)
+      description: |
+        Initiate with `shop_id`, `phone`, `amount` and optionally
+        `sale_id` / `supply_order_id` (owner) / `client_uuid` (POS
+        pre-payment). Poll with `action: "status"`.
+        Ready and waiting: 503 until Daraja credentials are set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/MpesaStkRequest"
+                - $ref: "#/components/schemas/MpesaStatusRequest"
+      responses:
+        "200":
+          description: Status of an existing request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataEnvelope" }
+        "201":
+          description: STK push sent.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MpesaStkResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/IntegrationDisabled" }
+  /functions/v1/mpesa-callback:
+    post:
+      tags: [Payments]
+      summary: Daraja result callback (public — validated server-side)
+      security: []
+      description: |
+        Called by Safaricom. Matched against pending `payment_requests`,
+        amount-verified, idempotent; unknown requests are acknowledged
+        with `matched: false` and no side effects.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Daraja stkCallback payload.
+      responses:
+        "200":
+          description: Acknowledged.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      acknowledged: { type: boolean }
+                      matched: { type: boolean }
+                      status: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /rest/v1/payment_requests:
+    get:
+      tags: [Payments]
+      summary: STK request audit for the shop
+      parameters:
+        - { $ref: "#/components/parameters/ShopId" }
+      responses:
+        "200":
+          description: Request rows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PaymentRequest" }
+
+  # ========================= SMS =================================
+  /functions/v1/sms-send:
+    post:
+      tags: [SMS]
+      summary: Send (or dry-run) an SMS
+      description: |
+        Free-text messages are **owner-only** (cost per send); event
+        messages (`low_stock`, `daily_summary`) are available to members.
+        `dry_run: true` previews the exact message with no credentials.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SmsSendRequest" }
+      responses:
+        "200":
+          description: Sent (or dry-run preview).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SmsSendResult" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/IntegrationDisabled" }
+  /functions/v1/daily-summary:
+    post:
+      tags: [SMS]
+      summary: End-of-day summaries (user token or cron secret)
+      description: |
+        Without `send: true` this is a dry run that works with no
+        credentials. A user without `shop_id` sees only their own shops.
+      security:
+        - apikey: []
+          bearerAuth: []
+        - apikey: []
+          cronSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                shop_id: { type: string, format: uuid }
+                send: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Summaries (dry run) or send results.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DataEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/IntegrationDisabled" }
+  /rest/v1/outbound_messages:
+    get:
+      tags: [SMS]
+      summary: SMS log (cost review)
+      parameters:
+        - { $ref: "#/components/parameters/ShopId" }
+      responses:
+        "200":
+          description: Message rows (append-only).
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/OutboundMessage" }
+
+  # ==================== AI ASSISTANT =============================
+  /functions/v1/ai-assistant:
+    post:
+      tags: [AI Assistant]
+      summary: Business guidance (general advice only, always cited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AiRequest" }
+      responses:
+        "200":
+          description: Grounded answer with sources and disclaimer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/IntegrationDisabled" }
+
+  # ======================= REPORTS ===============================
+  /rest/v1/rpc/pnl:
+    post:
+      tags: [Reports]
+      summary: Profit & loss over a period (owner)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [p_shop_id, p_from, p_to]
+              properties:
+                p_shop_id: { type: string, format: uuid }
+                p_from: { type: string, format: date }
+                p_to: { type: string, format: date }
+      responses:
+        "200":
+          description: Report numbers.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PnlResult" }
+        "400":
+          description: "only shop owners can view financial reports"
+
+components:
+  securitySchemes:
+    apikey:
+      type: apiKey
+      in: header
+      name: apikey
+      description: The project's public anon key.
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: The user's access token from login/signup.
+    cronSecret:
+      type: apiKey
+      in: header
+      name: x-kabo-cron-secret
+      description: Scheduler secret for daily-summary.
+
+  parameters:
+    ShopId:
+      name: shop_id
+      in: query
+      description: "PostgREST filter: `shop_id=eq.<uuid>`"
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, maximum: 1000 }
+    Offset:
+      name: offset
+      in: query
+      schema: { type: integer }
+    Order:
+      name: order
+      in: query
+      description: "e.g. `created_at.desc`"
+      schema: { type: string }
+
+  responses:
+    BadRequest:
+      description: "Validation failed — `error.code` says which rule."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Unauthorized:
+      description: Missing/invalid token (or auth service unavailable).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    Forbidden:
+      description: "Authenticated but not permitted (role matrix)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    NotFound:
+      description: Not found or not visible to the caller.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    IntegrationDisabled:
+      description: "Integration ready but not activated (503) — see docs/integrations.md."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  schemas:
+    ErrorEnvelope:
+      type: object
+      properties:
+        ok: { const: false }
+        error:
+          type: object
+          properties:
+            code: { type: string, example: invalid_credentials }
+            message: { type: string }
+    DataEnvelope:
+      type: object
+      properties:
+        ok: { const: true }
+        data: { type: object, additionalProperties: true }
+    Session:
+      type: object
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        token_type: { type: string, example: bearer }
+        expires_in: { type: integer, example: 3600 }
+        expires_at: { type: integer }
+    Profile:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        role: { type: string, enum: [owner, attendant] }
+        full_name: { type: string }
+        phone: { type: string }
+
+    SignupRequest:
+      type: object
+      required: [email, password, full_name]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, description: "8–72 chars, letters and digits" }
+        full_name: { type: string, maxLength: 120 }
+        phone: { type: string, example: "+254712345678" }
+        role: { type: string, enum: [owner, attendant], default: owner }
+        shop_name: { type: string, description: Creates the shop + owner membership in one flow. }
+        kra_pin: { type: string }
+    SignupResponse:
+      type: object
+      properties:
+        ok: { const: true }
+        data:
+          type: object
+          properties:
+            user:
+              type: object
+              properties:
+                id: { type: string, format: uuid }
+                email: { type: string }
+                role: { type: string }
+                full_name: { type: string }
+                phone: { type: string }
+            shop:
+              type: object
+              nullable: true
+              properties:
+                shop_id: { type: string, format: uuid }
+                name: { type: string }
+                role: { type: string }
+            session: { $ref: "#/components/schemas/Session" }
+    LoginEmailRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+    LoginPhoneRequest:
+      type: object
+      required: [phone]
+      properties:
+        phone: { type: string, example: "+254712345678" }
+        code: { type: string, description: Omit to request an OTP. }
+    LoginResponse:
+      type: object
+      properties:
+        ok: { const: true }
+        data:
+          type: object
+          properties:
+            user: { type: object, additionalProperties: true }
+            profile: { $ref: "#/components/schemas/Profile" }
+            session: { $ref: "#/components/schemas/Session" }
+    Phone2faRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [status, enroll, challenge, verify, unenroll] }
+        phone: { type: string }
+        factor_id: { type: string }
+        code: { type: string }
+        challenge_id: { type: string }
+
+    Product:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        shop_id: { type: string, format: uuid }
+        barcode: { type: string, nullable: true }
+        name: { type: string }
+        unit: { type: string, example: piece }
+        cost_price: { type: number }
+        selling_price: { type: number }
+        reorder_level: { type: number }
+        is_active: { type: boolean }
+    ProductCreate:
+      type: object
+      required: [shop_id, name]
+      properties:
+        shop_id: { type: string, format: uuid }
+        name: { type: string }
+        barcode: { type: string }
+        unit: { type: string, default: piece }
+        cost_price: { type: number, default: 0 }
+        selling_price: { type: number, default: 0 }
+        reorder_level: { type: number, default: 0 }
+    ProductUpdate:
+      type: object
+      description: "Owner-only fields: selling_price, cost_price, barcode, is_active."
+      properties:
+        name: { type: string }
+        unit: { type: string }
+        reorder_level: { type: number }
+        selling_price: { type: number }
+        cost_price: { type: number }
+        barcode: { type: string }
+        is_active: { type: boolean }
+    ProductStockRow:
+      allOf:
+        - $ref: "#/components/schemas/Product"
+        - type: object
+          properties:
+            on_hand: { type: number, example: 18 }
+            low_stock: { type: boolean }
+    StockMovementRow:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        product_name: { type: string }
+        movement_type: { type: string, enum: [intake, sale, adjustment] }
+        quantity: { type: number, description: Signed delta. }
+        unit_cost: { type: number, nullable: true }
+        note: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        running_on_hand: { type: number }
+    RecordStockMovementRequest:
+      type: object
+      required: [p_shop_id, p_product_id, p_movement_type, p_quantity]
+      properties:
+        p_shop_id: { type: string, format: uuid }
+        p_product_id: { type: string, format: uuid }
+        p_movement_type: { type: string, enum: [intake, adjustment] }
+        p_quantity: { type: number, description: "intake > 0; adjustment ≠ 0" }
+        p_unit_cost: { type: number }
+        p_note: { type: string }
+    StockMovementResult:
+      type: object
+      properties:
+        movement_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        quantity: { type: number }
+        on_hand: { type: number }
+
+    CreateSaleRequest:
+      type: object
+      required: [p_shop_id, p_items, p_payment_method]
+      properties:
+        p_shop_id: { type: string, format: uuid }
+        p_items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [product_id, quantity]
+            properties:
+              product_id: { type: string, format: uuid }
+              quantity: { type: number }
+              unit_price: { type: number, description: Defaults to selling_price. }
+        p_payment_method: { type: string, enum: [cash, mpesa, other, credit] }
+        p_mpesa_reference: { type: string }
+        p_client_uuid: { type: string, format: uuid, description: Offline-sync idempotency. }
+        p_sold_at: { type: string, format: date-time }
+        p_customer_id: { type: string, format: uuid, description: Required for credit. }
+    CreateSaleResult:
+      type: object
+      properties:
+        sale_id: { type: string, format: uuid }
+        receipt_number: { type: integer }
+        total_amount: { type: number }
+        items: { type: integer }
+        replayed: { type: boolean }
+        payment_status: { type: string, enum: [paid, credit] }
+        receipt_id: { type: string, format: uuid }
+        document_number: { type: integer }
+    Sale:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        shop_id: { type: string, format: uuid }
+        receipt_number: { type: integer }
+        sold_at: { type: string, format: date-time }
+        total_amount: { type: number }
+        status: { type: string, enum: [completed, voided] }
+        mpesa_reference: { type: string, nullable: true }
+        customer_id: { type: string, format: uuid, nullable: true }
+    SaleItem:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        sale_id: { type: string, format: uuid }
+        product_id: { type: string, format: uuid }
+        quantity: { type: number }
+        unit_price: { type: number }
+        unit_cost: { type: number }
+        line_total: { type: number }
+        line_profit: { type: number }
+
+    Customer:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        shop_id: { type: string, format: uuid }
+        name: { type: string }
+        phone: { type: string, nullable: true }
+        notes: { type: string, nullable: true }
+    CustomerBalance:
+      type: object
+      properties:
+        customer_id: { type: string, format: uuid }
+        name: { type: string }
+        phone: { type: string, nullable: true }
+        balance: { type: number }
+    RecordRepaymentRequest:
+      type: object
+      required: [p_shop_id, p_customer_id, p_amount, p_method]
+      properties:
+        p_shop_id: { type: string, format: uuid }
+        p_customer_id: { type: string, format: uuid }
+        p_amount: { type: number }
+        p_method: { type: string, enum: [cash, mpesa, other] }
+        p_sale_id: { type: string, format: uuid, description: Allocate to one sale. }
+        p_reference: { type: string }
+    RepaymentResult:
+      type: object
+      properties:
+        repayment_id: { type: string, format: uuid }
+        customer_id: { type: string, format: uuid }
+        amount: { type: number }
+        outstanding_balance: { type: number }
+        receipt_id: { type: string, format: uuid }
+        document_number: { type: integer }
+    CustomerStatement:
+      type: object
+      properties:
+        customer: { $ref: "#/components/schemas/Customer" }
+        credit_total: { type: number }
+        repaid_total: { type: number }
+        balance: { type: number }
+        sales: { type: array, items: { type: object, additionalProperties: true } }
+        repayments: { type: array, items: { type: object, additionalProperties: true } }
+
+    CreateSupplyOrderRequest:
+      type: object
+      required: [p_shop_id, p_items]
+      properties:
+        p_shop_id: { type: string, format: uuid, description: The supplying shop. }
+        p_items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [product_id, quantity]
+            properties:
+              product_id: { type: string, format: uuid }
+              quantity: { type: number }
+              unit_price: { type: number, description: Defaults to the supplier's selling price. }
+        p_reference: { type: string }
+        p_note: { type: string }
+    SupplyOrderDraft:
+      type: object
+      properties:
+        supply_order_id: { type: string, format: uuid }
+        status: { const: draft }
+        total_amount: { type: number }
+        items: { type: integer }
+        qr_token: { type: string, format: uuid, description: Encode this in the QR code. }
+    SupplyOrderIssued:
+      type: object
+      properties:
+        supply_order_id: { type: string, format: uuid }
+        status: { const: issued }
+        qr_token: { type: string, format: uuid }
+        receipt_id: { type: string, format: uuid }
+        document_number: { type: integer }
+    ResolvedSupplyOrder:
+      type: object
+      properties:
+        supply_order: { type: object, additionalProperties: true }
+        supplier: { type: object, additionalProperties: true }
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              item_id: { type: string, format: uuid }
+              product_name: { type: string }
+              barcode: { type: string, nullable: true }
+              quantity: { type: number }
+              unit_price: { type: number }
+              line_total: { type: number }
+    AcceptSupplyOrderRequest:
+      type: object
+      required: [p_order_id]
+      properties:
+        p_order_id: { type: string, format: uuid }
+        p_accepted:
+          type: array
+          description: Omitted lines default to their full invoiced quantity.
+          items:
+            type: object
+            required: [item_id, quantity]
+            properties:
+              item_id: { type: string, format: uuid }
+              quantity: { type: number }
+    AcceptSupplyOrderResult:
+      type: object
+      properties:
+        supply_order_id: { type: string, format: uuid }
+        status: { const: accepted }
+        lines: { type: integer }
+        accepted_amount: { type: number }
+        sale_id: { type: string, format: uuid }
+        receipt_id: { type: string, format: uuid }
+        document_number: { type: integer }
+    PaySupplyOrderRequest:
+      type: object
+      required: [p_order_id, p_amount, p_method]
+      properties:
+        p_order_id: { type: string, format: uuid }
+        p_amount: { type: number }
+        p_method: { type: string, enum: [cash, mpesa, other] }
+        p_reference: { type: string }
+    PaySupplyOrderResult:
+      type: object
+      properties:
+        supply_order_id: { type: string, format: uuid }
+        status: { type: string, enum: [accepted, completed] }
+        paid_amount: { type: number }
+        balance: { type: number }
+    SupplyOrderBalance:
+      type: object
+      properties:
+        supply_order_id: { type: string, format: uuid }
+        from_shop_id: { type: string, format: uuid }
+        to_shop_id: { type: string, format: uuid, nullable: true }
+        status: { type: string }
+        total_amount: { type: number }
+        accepted_amount: { type: number, nullable: true }
+        paid_amount: { type: number }
+        balance: { type: number }
+
+    Receipt:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        shop_id: { type: string, format: uuid }
+        receipt_type: { type: string, enum: [sale, supply_invoice, supply_grn, repayment] }
+        receipt_number: { type: integer }
+        template_id: { type: string, format: uuid, nullable: true }
+        sale_id: { type: string, format: uuid, nullable: true }
+        snapshot: { type: object, additionalProperties: true, description: Immutable document data. }
+        created_at: { type: string, format: date-time }
+    ReceiptTemplate:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        shop_id: { type: string, format: uuid }
+        name: { type: string }
+        config: { type: object, additionalProperties: true }
+        paper_width_mm: { type: integer, enum: [58, 80] }
+        language: { type: string, enum: [en, sw] }
+        is_default: { type: boolean }
+    ReceiptTemplateCreate:
+      type: object
+      required: [shop_id, name]
+      properties:
+        shop_id: { type: string, format: uuid }
+        name: { type: string }
+        config: { type: object, additionalProperties: true }
+        paper_width_mm: { type: integer, enum: [58, 80], default: 80 }
+        language: { type: string, enum: [en, sw], default: en }
+        is_default: { type: boolean, default: false }
+    ReceiptRenderRequest:
+      type: object
+      required: [receipt_id, format]
+      properties:
+        receipt_id: { type: string, format: uuid }
+        format: { type: string, enum: [html, escpos, pdf] }
+    EscPosResult:
+      type: object
+      properties:
+        ok: { const: true }
+        data:
+          type: object
+          properties:
+            receipt_id: { type: string, format: uuid }
+            format: { const: escpos }
+            paper_width_mm: { type: integer }
+            bytes_base64: { type: string }
+            bytes_length: { type: integer }
+
+    MpesaStkRequest:
+      type: object
+      required: [shop_id, phone, amount]
+      properties:
+        shop_id: { type: string, format: uuid }
+        phone: { type: string, example: "+254712345678" }
+        amount: { type: number }
+        sale_id: { type: string, format: uuid }
+        supply_order_id: { type: string, format: uuid, description: Owner only. }
+        client_uuid: { type: string, format: uuid }
+    MpesaStatusRequest:
+      type: object
+      required: [action, checkout_request_id]
+      properties:
+        action: { const: status }
+        checkout_request_id: { type: string }
+    MpesaStkResult:
+      type: object
+      properties:
+        ok: { const: true }
+        data:
+          type: object
+          properties:
+            request_id: { type: string, format: uuid }
+            checkout_request_id: { type: string }
+            status: { const: pending }
+            message: { type: string }
+    PaymentRequest:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        shop_id: { type: string, format: uuid }
+        phone: { type: string }
+        amount: { type: number }
+        status: { type: string, enum: [pending, complete, failed, cancelled] }
+        mpesa_receipt_number: { type: string, nullable: true }
+        result_code: { type: integer, nullable: true }
+
+    SmsSendRequest:
+      type: object
+      required: [shop_id]
+      description: "Either `event`, or `to` + `message` (owner only)."
+      properties:
+        shop_id: { type: string, format: uuid }
+        event: { type: string, enum: [low_stock, daily_summary] }
+        to: { type: string, example: "+254722111222" }
+        message: { type: string, maxLength: 480 }
+        purpose: { type: string, enum: [custom, low_stock, daily_summary] }
+        dry_run: { type: boolean, default: false }
+    SmsSendResult:
+      type: object
+      properties:
+        ok: { const: true }
+        data:
+          type: object
+          properties:
+            sent: { type: integer }
+            dry_run: { type: boolean }
+            messages:
+              type: array
+              items:
+                type: object
+                properties:
+                  to: { type: string }
+                  body: { type: string }
+                  purpose: { type: string }
+    OutboundMessage:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        shop_id: { type: string, format: uuid }
+        to_phone: { type: string }
+        body: { type: string }
+        purpose: { type: string }
+        status: { type: string, enum: [queued, sent, failed] }
+        cost_estimate: { type: number }
+        created_at: { type: string, format: date-time }
+
+    AiRequest:
+      type: object
+      required: [question]
+      properties:
+        question: { type: string, minLength: 5, maxLength: 1000 }
+        lang: { type: string, enum: [en, sw], default: en }
+        shop_id: { type: string, format: uuid }
+    AiResponse:
+      type: object
+      properties:
+        ok: { const: true }
+        data:
+          type: object
+          properties:
+            question: { type: string }
+            lang: { type: string }
+            answer: { type: string }
+            sources: { type: array, items: { type: object, additionalProperties: true } }
+            disclaimer: { type: string }
+
+    PnlResult:
+      type: object
+      properties:
+        shop_id: { type: string, format: uuid }
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        revenue: { type: number }
+        cogs: { type: number }
+        gross_profit: { type: number }
+        expenses: { type: number }
+        net_profit: { type: number }
