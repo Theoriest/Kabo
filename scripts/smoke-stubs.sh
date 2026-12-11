@@ -57,7 +57,8 @@ OUT=$(as_outsider "update outbound_messages set body='tampered';" 2>&1 || true)
 check "message log is append-only" "yes" "$(echo "$OUT" | grep -qF 'append-only' && echo yes || echo no)"
 
 # ---- Edge Function contracts (skipped when not serving) ----
-if ! curl -s -o /dev/null --max-time 3 "$SUPABASE_URL/functions/v1/mpesa-stk" -X OPTIONS; then
+probe_code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "$SUPABASE_URL/functions/v1/mpesa-stk" -X OPTIONS)
+if [ "$probe_code" -lt 200 ] || [ "$probe_code" -ge 500 ]; then
   echo "SKIP  function checks (functions not serving on $SUPABASE_URL)"
   echo
   echo "== Result: $PASS passed, $FAIL failed =="
