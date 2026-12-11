@@ -112,7 +112,17 @@ Work happens on short-lived branches that merge back to `main` with
 conventional commits (`feat:`, `fix:`, `docs:`):
 
 ```
-feat/supabase-setup   → main   (Supabase project + local stack)
-feat/auth-api         → main   (login/signup API + phone-OTP 2FA ready)
-feat/db-schema        → main   (Postgres schema, RLS, atomic sale functions)
+feat/supabase-setup   → main   Supabase project + local stack
+feat/auth-api         → main   login/signup API + phone-OTP 2FA ready
+feat/db-schema        → main   Postgres schema, RLS, atomic sale functions
+feat/stock-crud       → main   stock CRUD contract + DB support
+feat/receipts         → main   immutable receipts + templates + rendering
+feat/supply-orders    → main   QR invoice → accept → pay (shop-to-shop)
+feat/credit           → main   customers, credit sales, repayments
+feat/integration-stubs → main  M-Pesa, SMS, AI (ready and waiting)
+feat/platform         → main   storage buckets, CI, deployment guide
+feat/api-endpoints    → main   the complete API endpoint contract
 ```
+
+The full backend contract for the PWA is in
+[`docs/api-endpoints.md`](docs/api-endpoints.md).
