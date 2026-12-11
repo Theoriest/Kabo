@@ -52,6 +52,7 @@ Deno.serve((req) => {
       cronSecret !== undefined &&
       req.headers.get("x-kabo-cron-secret") === cronSecret;
 
+    let userShopIds: string[] | null = null;
     if (!isCron) {
       const token = bearerToken(req);
       if (!token) {
@@ -65,31 +66,32 @@ Deno.serve((req) => {
       if (authError || !auth.user) {
         throw new ApiFailure("unauthorized", "Invalid or expired token", 401);
       }
+      const { data: memberships } = await admin
+        .from("members")
+        .select("shop_id")
+        .eq("user_id", auth.user.id);
+      userShopIds = (memberships ?? []).map((m) => m.shop_id);
+
       if (shopId) {
-        const { data: member } = await admin
-          .from("members")
-          .select("role")
-          .eq("shop_id", shopId)
-          .eq("user_id", auth.user.id)
-          .maybeSingle();
-        if (!member) throw new ApiFailure("forbidden", "not a member of this shop", 403);
-      } else {
-        // A user without shop_id sees only their own shops.
-        const { data: shops } = await admin
-          .from("members")
-          .select("shop_id")
-          .eq("user_id", auth.user.id);
-        if (!shops?.length) return success({ summaries: [] });
+        if (!userShopIds.includes(shopId)) {
+          throw new ApiFailure("forbidden", "not a member of this shop", 403);
+        }
+      } else if (userShopIds.length === 0) {
+        return success({ summaries: [] });
       }
     }
 
     // ---- compose summaries ------------------------------------------
+    // SECURITY: a user without shop_id sees only their own shops —
+    // never the whole table (the cron secret sees everything).
     const targets: string[] = [];
     if (shopId) {
       targets.push(shopId);
-    } else {
+    } else if (isCron) {
       const { data: shops } = await admin.from("shops").select("id");
       for (const s of shops ?? []) targets.push(s.id);
+    } else {
+      for (const id of userShopIds ?? []) targets.push(id);
     }
 
     const summaries: Array<{ shop_id: string; messages: Composed[] }> = [];
