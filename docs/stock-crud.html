@@ -1,0 +1,319 @@
+<!doctype html><html><head><meta charset='utf-8'><title>Kabo — stock-crud</title><style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         max-width: 920px; margin: 0 auto 2rem; padding: 0 1.5rem; color: #1a1a2e; line-height: 1.55; }
+  h1 { border-bottom: 3px solid #16213e; padding-bottom: .3rem; }
+  h2 { border-bottom: 1px solid #ddd; padding-bottom: .25rem; margin-top: 2.2rem; color: #16213e; }
+  h3 { color: #0f3460; margin-top: 1.6rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 14px; }
+  th, td { border: 1px solid #d5d8dc; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #16213e; color: #fff; }
+  tr:nth-child(even) { background: #f6f8fa; }
+  code { background: #eef1f5; padding: 1px 5px; border-radius: 4px;
+         font-family: ui-monospace, "Courier New", monospace; font-size: 13px; }
+  pre { background: #16213e; color: #e8e8e8; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+  pre code { background: none; color: inherit; padding: 0; }
+  a { color: #0f3460; }
+  .nav { background: #16213e; padding: 10px 16px; margin: 0 -1.5rem 1.5rem; font-size: 13px; }
+  .nav a { color: #9fd3ff; margin-right: 14px; text-decoration: none; }
+  .nav .brand { color: #fff; font-weight: bold; margin-right: 18px; }
+</style></head><body><div class="nav"><a class="brand" href="index.html">Kabo docs</a><a href="api-endpoints.html">api-endpoints</a><a href="auth-api.html">auth-api</a><a href="credit.html">credit</a><a href="database.html">database</a><a href="deployment.html">deployment</a><a href="integrations.html">integrations</a><a href="permissions.html">permissions</a><a href="receipts.html">receipts</a><a href="stock-crud.html">stock-crud</a><a href="supply-orders.html">supply-orders</a><a href="swagger.html">Swagger</a><a href="kabo.postman_collection.json">Postman</a></div><h1>Kabo Stock CRUD Operations</h1>
+<p>Definition of every operation that affects the stock tables — the
+<code>stock_movements</code> ledger and the <code>products</code> catalogue it feeds — in
+preparation for the stock API endpoints. The future endpoints map to
+<strong>PostgREST + RPC</strong> (the PWA calls these through supabase-js; Edge
+Functions stay reserved for M-Pesa, SMS and the AI proxy).</p>
+<p>The last section explains the <strong>security implications</strong> of letting the
+database handle these CRUD operations directly.</p>
+<h2>The stock model in one paragraph</h2>
+<p>Stock level is never stored: it is <code>sum(quantity)</code> over the append-only
+<code>stock_movements</code> ledger. Writes are therefore not "updates to a stock
+number" but <strong>new ledger entries</strong>. This shapes the whole CRUD surface:
+Create is dominant, Update means <em>compensating correction</em>, and Delete
+of history is impossible by design.</p>
+<h2>Operation map</h2>
+<table>
+<thead>
+<tr>
+<th>Op</th>
+<th>Operation</th>
+<th>Transport (API endpoint)</th>
+<th>Who</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>C</td>
+<td>Add product to catalogue</td>
+<td><code>POST /rest/v1/products</code></td>
+<td>member</td>
+</tr>
+<tr>
+<td>C</td>
+<td>Record stock intake</td>
+<td><code>POST /rest/v1/rpc/record_stock_movement</code></td>
+<td>member</td>
+</tr>
+<tr>
+<td>C</td>
+<td>Make a sale (implicit <code>sale</code> movement)</td>
+<td><code>POST /rest/v1/rpc/create_sale</code></td>
+<td>member</td>
+</tr>
+<tr>
+<td>R</td>
+<td>List products with stock</td>
+<td><code>GET /rest/v1/product_stock</code></td>
+<td>member</td>
+</tr>
+<tr>
+<td>R</td>
+<td>Read one product's balance</td>
+<td><code>GET /rest/v1/product_stock?product_id=eq.X</code></td>
+<td>member</td>
+</tr>
+<tr>
+<td>R</td>
+<td>Stock movement history (audit)</td>
+<td><code>GET /rest/v1/product_stock_history</code></td>
+<td>member</td>
+</tr>
+<tr>
+<td>R</td>
+<td>Low-stock list</td>
+<td><code>GET /rest/v1/product_stock?low_stock=is.true</code></td>
+<td>member</td>
+</tr>
+<tr>
+<td>U</td>
+<td>Correct stock (adjustment)</td>
+<td><code>POST /rest/v1/rpc/record_stock_movement</code> (type <code>adjustment</code>)</td>
+<td><strong>owner</strong></td>
+</tr>
+<tr>
+<td>U</td>
+<td>Change price / barcode / active flag</td>
+<td><code>PATCH /rest/v1/products?id=eq.X</code></td>
+<td><strong>owner</strong></td>
+</tr>
+<tr>
+<td>U</td>
+<td>Change name / unit / reorder level</td>
+<td><code>PATCH /rest/v1/products?id=eq.X</code></td>
+<td>member</td>
+</tr>
+<tr>
+<td>D</td>
+<td>Archive product (the normal "delete")</td>
+<td><code>PATCH /rest/v1/products?id=eq.X</code> <code>{"is_active":false}</code></td>
+<td><strong>owner</strong></td>
+</tr>
+<tr>
+<td>D</td>
+<td>Hard-delete product</td>
+<td><code>POST /rest/v1/rpc/delete_product</code></td>
+<td><strong>owner</strong>, only with zero movements</td>
+</tr>
+<tr>
+<td>D</td>
+<td>Delete stock history</td>
+<td>— <strong>not possible by design</strong></td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>All requests carry the user's JWT
+(<code>Authorization: Bearer &lt;access_token&gt;</code> + <code>apikey: &lt;anon key&gt;</code>).
+Row-level security scopes every read and write to the caller's shop.</p>
+<hr />
+<h2>C — Create operations</h2>
+<h3>C1. Add a product</h3>
+<pre><code class="language-bash">POST /rest/v1/products
+{ &quot;shop_id&quot;: &quot;…&quot;, &quot;barcode&quot;: &quot;6001240100099&quot;, &quot;name&quot;: &quot;Sugar 1kg&quot;,
+  &quot;unit&quot;: &quot;kg&quot;, &quot;cost_price&quot;: 120, &quot;selling_price&quot;: 150, &quot;reorder_level&quot;: 5 }
+</code></pre>
+<ul>
+<li>Any member may add products (new barcodes arrive with stock).</li>
+<li>Validation: name 1–120 chars; prices ≥ 0; one barcode per shop
+  (duplicate → <code>409</code> / <code>duplicate key value violates unique constraint</code>).</li>
+<li>Response: <code>201</code>, the created row.</li>
+</ul>
+<h3>C2. Record stock intake</h3>
+<pre><code class="language-bash">POST /rest/v1/rpc/record_stock_movement
+{ &quot;p_shop_id&quot;: &quot;…&quot;, &quot;p_product_id&quot;: &quot;…&quot;, &quot;p_movement_type&quot;: &quot;intake&quot;,
+  &quot;p_quantity&quot;: 20, &quot;p_unit_cost&quot;: 120, &quot;p_note&quot;: &quot;Wholesale delivery&quot; }
+</code></pre>
+<pre><code class="language-js">// supabase-js
+const { data } = await supabase.rpc(&quot;record_stock_movement&quot;, {
+  p_shop_id, p_product_id, p_movement_type: &quot;intake&quot;,
+  p_quantity: 20, p_unit_cost: 120,
+});
+</code></pre>
+<ul>
+<li>Validation: quantity must be positive; product must exist, be active
+  and belong to the shop; <code>unit_cost</code> defaults to the product's cost.</li>
+<li>Response:</li>
+</ul>
+<pre><code class="language-json">{ &quot;movement_id&quot;: &quot;…&quot;, &quot;product_id&quot;: &quot;…&quot;, &quot;quantity&quot;: &quot;20&quot;,
+  &quot;on_hand&quot;: &quot;35.000&quot; }
+</code></pre>
+<ul>
+<li>Errors: <code>not a member of this shop</code>, <code>product not found in this shop</code>,
+  <code>intake quantity must be positive</code>.</li>
+</ul>
+<h3>C3. Make a sale</h3>
+<p><code>create_sale()</code> writes the <code>sale</code>, its <code>sale_items</code>, the negative
+<code>sale</code> ledger movements and the <code>payment</code> in <strong>one transaction</strong> — see
+<a href="database.html"><code>docs/database.md</code></a>. Stock here is the movement rows it
+creates; the API contract lives with the POS work.</p>
+<h2>R — Read operations</h2>
+<h3>R1. Products with derived stock</h3>
+<pre><code class="language-bash">GET /rest/v1/product_stock?shop_id=eq.{shop}&amp;order=name&amp;limit=50&amp;offset=0
+GET /rest/v1/product_stock?low_stock=is.true          # low-stock alerts
+GET /rest/v1/product_stock?barcode=eq.6001240100011   # scanner lookup
+</code></pre>
+<p>Response rows include <code>on_hand</code> and <code>low_stock</code> (derived, never stored).
+Standard PostgREST paging: <code>limit</code>/<code>offset</code>, ordering and column
+selection via <code>select=</code>.</p>
+<h3>R2. Stock movement history (the audit trail)</h3>
+<pre><code class="language-bash">GET /rest/v1/product_stock_history?product_id=eq.X&amp;order=created_at.desc&amp;limit=20
+GET /rest/v1/product_stock_history?shop_id=eq.S&amp;movement_type=eq.intake
+GET /rest/v1/product_stock_history?created_at=gte.2026-12-01
+</code></pre>
+<p>Each row is a ledger entry plus <code>running_on_hand</code> — what was on the
+shelf after it — so "why is stock at X?" is one query. This read-only
+view is what makes the ledger auditable for lenders and the KRA.</p>
+<h2>U — Update operations</h2>
+<h3>U1. Correct stock (adjustment)</h3>
+<p>The ledger is append-only, so "updating stock" is a <strong>compensating
+entry</strong>, never an edit:</p>
+<pre><code class="language-bash">POST /rest/v1/rpc/record_stock_movement
+{ &quot;p_shop_id&quot;: &quot;…&quot;, &quot;p_product_id&quot;: &quot;…&quot;, &quot;p_movement_type&quot;: &quot;adjustment&quot;,
+  &quot;p_quantity&quot;: -2, &quot;p_note&quot;: &quot;Breakage&quot; }
+</code></pre>
+<ul>
+<li><strong>Owner only.</strong> Negative adjustments cannot push stock below zero.</li>
+<li>Response: same shape as intake, with the new <code>on_hand</code>.</li>
+</ul>
+<h3>U2. Maintain the product</h3>
+<pre><code class="language-bash">PATCH /rest/v1/products?id=eq.X
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Who may change it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>name</code>, <code>unit</code>, <code>reorder_level</code></td>
+<td>member (attendant keeps the catalogue tidy)</td>
+</tr>
+<tr>
+<td><code>selling_price</code>, <code>cost_price</code>, <code>barcode</code>, <code>is_active</code></td>
+<td><strong>owner only</strong></td>
+</tr>
+</tbody>
+</table>
+<p>Attendants "sell and take in stock" (project scope) — money fields and
+catalogue identity are owner territory. A wrong-column attempt returns
+<code>only shop owners can change product prices, barcode or active status</code>.</p>
+<h2>D — Delete operations</h2>
+<h3>D1. Archive (the everyday delete)</h3>
+<pre><code class="language-bash">PATCH /rest/v1/products?id=eq.X  { &quot;is_active&quot;: false }
+</code></pre>
+<p>Owner only. Archived products disappear from selling/intake but keep
+their full history — the pattern lenders and auditors expect.</p>
+<h3>D2. Hard delete</h3>
+<pre><code class="language-bash">POST /rest/v1/rpc/delete_product  { &quot;p_product_id&quot;: &quot;…&quot; }
+</code></pre>
+<p>Owner only, and only when the product has <strong>zero</strong> ledger entries:</p>
+<pre><code class="language-json">{ &quot;deleted&quot;: true, &quot;product_id&quot;: &quot;…&quot; }
+</code></pre>
+<p>Error when history exists:
+<code>product has 4 stock movement(s); archive it (is_active = false) instead of deleting</code>.</p>
+<h3>D3. Stock history is never deletable</h3>
+<p><code>DELETE /rest/v1/stock_movements</code> is rejected with
+<code>stock_movements is append-only</code> — by trigger, for everyone, including
+server-side callers. This immutability is what makes offline sync
+conflict-free (queued operations only ever <em>add</em> rows) and the books
+auditable.</p>
+<hr />
+<h2>Cross-cutting rules</h2>
+<ul>
+<li><strong>Idempotency for offline sync</strong>: every write the POS queues gets a
+  <code>client_uuid</code>; replaying a queued sale is a no-op
+  (<code>create_sale</code> returns <code>"replayed": true</code>). Intake/adjustment RPC
+  calls should be queued the same way in the PWA.</li>
+<li><strong>Errors</strong> come back as PostgREST/RPC errors
+  (<code>{ "message": "…", "code": "P0001" }</code> for raised exceptions,
+  <code>23xxx</code> constraint codes). The endpoint layer should translate these
+  to the app's envelope; the messages above are written to be
+  user-displayable in English/Swahili.</li>
+<li><strong>Ordering &amp; concurrency</strong>: <code>create_sale</code> locks product rows and
+  uses per-shop advisory locks, so two tills cannot oversell the same
+  stock or mint duplicate receipt numbers.</li>
+</ul>
+<h2>Security implications of database-handled CRUD</h2>
+<p>Putting the CRUD in the database (PostgREST + RPC) instead of Edge
+Functions means <strong>the database is the security boundary</strong>. What that
+entails:</p>
+<ol>
+<li><strong>Enforcement travels with the data.</strong> RLS policies, trigger guards
+   (<code>guard_product_update</code>, append-only ledger, payment/sale update
+   guards) and CHECK/unique constraints are evaluated by Postgres on
+   every statement. There is no API layer to forget to validate in, and
+   no way for a client to bypass them — a buggy or hostile frontend
+   runs the same code path as the app.</li>
+<li><strong>The anon key is public by design — and safe to publish.</strong> Clients
+   hold the anon key plus a user JWT. For <code>anon</code> (no JWT) every table is
+   default-deny: all policies are scoped to <code>authenticated</code> users who
+   are members of the shop. Read exposure is limited to the caller's own
+   shop, so a leaked token cannot exfiltrate other shops' books.</li>
+<li><strong><code>SECURITY DEFINER</code> functions are the sharp edge.</strong> <code>create_sale</code>,
+   <code>record_stock_movement</code>, <code>delete_product</code> etc. run as the schema
+   owner and bypass RLS internally — which is exactly why each one
+   re-derives membership and role from <code>members</code> at the top and refuses
+   to act otherwise. Their <code>EXECUTE</code> grant is revoked from <code>public</code> and
+   <code>anon</code>. Any new RPC must follow this pattern or it becomes a hole.</li>
+<li><strong>JWT claims are hints, not truth.</strong> The <code>app_role</code> claim (added by
+   the custom access token hook) is convenient for the client, but
+   functions never trust it for authorisation — they look the caller up
+   in <code>members</code>. The trigger guards likewise re-check
+   <code>auth.uid()</code>/membership rather than reading the claim.</li>
+<li><strong>The service-role key is the master key.</strong> It bypasses RLS and
+   (intentionally) the user-facing trigger guards — the guards let
+   non-JWT callers through for migrations and Edge Function admin work.
+   It must never reach the PWA, a repo or a log; keep it in Edge
+   Function secrets / <code>.env</code> only.</li>
+<li><strong>Validation is layered and cannot drift from the data.</strong> Request
+   shape checks live in the future endpoint layer (cheap, fast feedback),
+   but correctness (prices ≥ 0, positive intake, no negative stock,
+   unique barcodes, append-only) is enforced where the data lives, so
+   even direct psql access can't write an inconsistent book.</li>
+<li><strong>What the database does <em>not</em> give you.</strong> Rate limiting, bot/abuse
+   protection and request-size limits stay at the edge (Kong/PostgREST
+   config: <code>max_rows</code>, timeouts), and anything expensive to compute
+   should be checked against them. Business logic in SQL is also harder
+   to unit-test than TypeScript — mitigated here by
+   <code>scripts/smoke-stock.sh</code> and <code>scripts/smoke-db.sh</code>, which impersonate
+   real users through JWT claims and assert the rules.</li>
+<li><strong>Compliance angle (Kenya Data Protection Act, 2019).</strong> Personal data
+   lives in <code>profiles</code> with self-scoped RLS; shop business data is
+   isolated per shop. Because enforcement is per-row in Postgres,
+   granting a partner (e.g. a bank viewing records for a loan) later
+   becomes a scoped policy or a view — not a new code path that might
+   leak.</li>
+</ol>
+<p>Compared with Edge Functions for every operation, this model has less
+code to maintain and no API/DB consistency drift; the trade-off is
+logic in SQL and reliance on edge-layer throttling — acceptable for the
+MVP's scale, and the function layer can be added later without touching
+the rules above.</p>
+<h2>Not in this surface (logged for later)</h2>
+<ul>
+<li>Voiding a sale (status exists; stock-correction flow comes with it)</li>
+<li>Stock transfers between branches (multi-branch is out of MVP scope)</li>
+<li>Supplier/purchase-order intake documents</li>
+<li>Per-movement attachments (delivery notes) — Storage bucket work</li>
+</ul></body></html>

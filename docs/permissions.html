@@ -1,0 +1,388 @@
+<!doctype html><html><head><meta charset='utf-8'><title>Kabo — permissions</title><style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         max-width: 920px; margin: 0 auto 2rem; padding: 0 1.5rem; color: #1a1a2e; line-height: 1.55; }
+  h1 { border-bottom: 3px solid #16213e; padding-bottom: .3rem; }
+  h2 { border-bottom: 1px solid #ddd; padding-bottom: .25rem; margin-top: 2.2rem; color: #16213e; }
+  h3 { color: #0f3460; margin-top: 1.6rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 14px; }
+  th, td { border: 1px solid #d5d8dc; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #16213e; color: #fff; }
+  tr:nth-child(even) { background: #f6f8fa; }
+  code { background: #eef1f5; padding: 1px 5px; border-radius: 4px;
+         font-family: ui-monospace, "Courier New", monospace; font-size: 13px; }
+  pre { background: #16213e; color: #e8e8e8; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+  pre code { background: none; color: inherit; padding: 0; }
+  a { color: #0f3460; }
+  .nav { background: #16213e; padding: 10px 16px; margin: 0 -1.5rem 1.5rem; font-size: 13px; }
+  .nav a { color: #9fd3ff; margin-right: 14px; text-decoration: none; }
+  .nav .brand { color: #fff; font-weight: bold; margin-right: 18px; }
+</style></head><body><div class="nav"><a class="brand" href="index.html">Kabo docs</a><a href="api-endpoints.html">api-endpoints</a><a href="auth-api.html">auth-api</a><a href="credit.html">credit</a><a href="database.html">database</a><a href="deployment.html">deployment</a><a href="integrations.html">integrations</a><a href="permissions.html">permissions</a><a href="receipts.html">receipts</a><a href="stock-crud.html">stock-crud</a><a href="supply-orders.html">supply-orders</a><a href="swagger.html">Swagger</a><a href="kabo.postman_collection.json">Postman</a></div><h1>Kabo Permissions &amp; Session Management</h1>
+<p>The definitive access-control contract for the Kabo backend: who may do
+what, how sessions work, and which layer enforces each rule. The API
+surface is in <a href="api-endpoints.html"><code>api-endpoints.md</code></a>; this document is
+the authority on <strong>who</strong> may call <strong>what</strong>.</p>
+<h2>Roles</h2>
+<table>
+<thead>
+<tr>
+<th>Role</th>
+<th>Scope (project brief)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Owner</strong></td>
+<td>full access to their shop</td>
+</tr>
+<tr>
+<td><strong>Attendant</strong></td>
+<td>sales and stock intake only</td>
+</tr>
+<tr>
+<td><strong>Public</strong></td>
+<td>sign-up, sign-in, M-Pesa callback only</td>
+</tr>
+<tr>
+<td><strong>Service</strong></td>
+<td>Edge Functions and migrations (server-side, never the client)</td>
+</tr>
+</tbody>
+</table>
+<p>Roles live in <code>profiles.role</code> (app-wide, set at signup) and
+<code>members.role</code> (per shop). Both are embedded in the JWT as <code>app_role</code> —
+but <strong>the claim is a hint</strong>: every function and policy re-derives
+authority from <code>members</code> / <code>profiles</code> tables.</p>
+<h2>Permission matrix (enforced)</h2>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th style="text-align: center;">Owner</th>
+<th style="text-align: center;">Attendant</th>
+<th>Enforced by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>POS sale (cash / M-Pesa / other)</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>create_sale</code> member check</td>
+</tr>
+<tr>
+<td>POS sale on credit</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>create_sale</code> (credit = a sale; documented decision)</td>
+</tr>
+<tr>
+<td>Stock intake</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>record_stock_movement</code> member check</td>
+</tr>
+<tr>
+<td>Stock adjustment (corrections)</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td><code>record_stock_movement</code> owner check</td>
+</tr>
+<tr>
+<td>Product add (new barcode)</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td>RLS insert member</td>
+</tr>
+<tr>
+<td>Product name / unit / reorder level</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>guard_product_update</code></td>
+</tr>
+<tr>
+<td>Product prices / barcode / archive</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td><code>guard_product_update</code></td>
+</tr>
+<tr>
+<td>Product hard delete</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td><code>delete_product</code></td>
+</tr>
+<tr>
+<td><strong>Record / edit expenses</strong></td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td>RLS owner policies</td>
+</tr>
+<tr>
+<td>Delete expenses</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td>RLS owner policy</td>
+</tr>
+<tr>
+<td><strong>P&amp;L / financial reports</strong></td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td><code>pnl</code> owner check</td>
+</tr>
+<tr>
+<td>Customers: list / add / edit</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td>RLS member</td>
+</tr>
+<tr>
+<td>Customer delete</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td>RLS owner (and only without history)</td>
+</tr>
+<tr>
+<td>Record repayment</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>record_repayment</code> member check</td>
+</tr>
+<tr>
+<td>Customer statement / balances</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>customer_statement</code> member check</td>
+</tr>
+<tr>
+<td>Supply order create / issue</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td>member check (issuing = selling)</td>
+</tr>
+<tr>
+<td>QR scan / accept / reject delivery</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td>member check (accepting = intake)</td>
+</tr>
+<tr>
+<td>Pay supplier</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td><code>pay_supply_order</code> owner check</td>
+</tr>
+<tr>
+<td>Delete supply draft</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td><code>delete_supply_order</code> owner check</td>
+</tr>
+<tr>
+<td>Read / render receipts</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td>RLS + <code>receipt-render</code> (caller's token)</td>
+</tr>
+<tr>
+<td>Manage receipt templates</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td>RLS owner</td>
+</tr>
+<tr>
+<td>M-Pesa STK for a sale</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>mpesa-stk</code> member check</td>
+</tr>
+<tr>
+<td>M-Pesa STK to pay a supplier</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td><code>mpesa-stk</code> owner check</td>
+</tr>
+<tr>
+<td>SMS event messages (low stock, summary)</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>sms-send</code> member check</td>
+</tr>
+<tr>
+<td><strong>SMS custom messages</strong> (cost per send)</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td><code>sms-send</code> owner check</td>
+</tr>
+<tr>
+<td>Manual daily summary</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>daily-summary</code> (own shops only!)</td>
+</tr>
+<tr>
+<td>AI assistant</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>ai-assistant</code> member check</td>
+</tr>
+<tr>
+<td>Invite / remove members, set roles</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td>RLS <code>members</code> owner</td>
+</tr>
+<tr>
+<td>Leave a shop</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓ (self)</td>
+<td>RLS <code>members</code></td>
+</tr>
+<tr>
+<td>Shop settings</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">—</td>
+<td>RLS <code>shops</code> owner</td>
+</tr>
+<tr>
+<td>Create a new shop</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓</td>
+<td><code>create_shop</code> (any account)</td>
+</tr>
+<tr>
+<td>Manage own 2FA / profile</td>
+<td style="text-align: center;">✓</td>
+<td style="text-align: center;">✓ (self)</td>
+<td><code>phone-2fa</code>, RLS <code>profiles</code></td>
+</tr>
+<tr>
+<td>Edit stock ledger / receipts / payments history</td>
+<td style="text-align: center;">— nobody —</td>
+<td style="text-align: center;"></td>
+<td>append-only triggers</td>
+</tr>
+<tr>
+<td>Change own role</td>
+<td style="text-align: center;">— nobody —</td>
+<td style="text-align: center;"></td>
+<td><code>guard_profile_role</code></td>
+</tr>
+</tbody>
+</table>
+<p>Bold rows were <strong>tightened</strong> in the <code>feat/api-permissions</code> work: the
+scope gives attendants "sales and stock intake only", so expenses,
+financial reports and paid SMS are owner territory.</p>
+<p><strong>Note — RLS semantics:</strong> denied INSERTs raise an error; denied
+UPDATE/DELETE silently affect zero rows (Postgres behavior). Clients
+must check affected-row counts; the API layer should translate.</p>
+<h2>Auth posture per endpoint</h2>
+<table>
+<thead>
+<tr>
+<th>Endpoint class</th>
+<th>Auth</th>
+<th>Deploy flag</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>signup</code>, <code>login</code></td>
+<td>none (public by design)</td>
+<td><code>--no-verify-jwt</code></td>
+</tr>
+<tr>
+<td><code>mpesa-callback</code></td>
+<td>none — validated against pending <code>payment_requests</code> rows, amount-checked, idempotent</td>
+<td><code>--no-verify-jwt</code></td>
+</tr>
+<tr>
+<td><code>daily-summary</code></td>
+<td><code>x-kabo-cron-secret</code> <strong>or</strong> user JWT (scoped to own shops)</td>
+<td><code>--no-verify-jwt</code></td>
+</tr>
+<tr>
+<td><code>logout</code>, <code>phone-2fa</code>, <code>receipt-render</code>, <code>mpesa-stk</code>, <code>sms-send</code>, <code>ai-assistant</code></td>
+<td>user JWT + membership checks in code</td>
+<td>default (edge JWT verify)</td>
+</tr>
+<tr>
+<td>PostgREST tables / RPCs</td>
+<td>user JWT; RLS + function checks</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>Every non-public function validates the bearer token with
+<code>auth.getUser</code> before touching data; table access additionally goes
+through RLS. Two boundaries, no gaps.</p>
+<h2>Session management</h2>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Value</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Access token (JWT) lifetime</td>
+<td><strong>1 hour</strong> (<code>jwt_expiry</code>)</td>
+<td>short-lived bearer tokens</td>
+</tr>
+<tr>
+<td>Refresh tokens</td>
+<td><strong>rotating</strong>, reuse window 10s</td>
+<td>stolen refresh tokens die on reuse detection</td>
+</tr>
+<tr>
+<td>Session timebox</td>
+<td><strong>24h</strong> forced re-login</td>
+<td>tills are shared between owner and attendants</td>
+</tr>
+<tr>
+<td>Idle timeout</td>
+<td><strong>12h</strong> inactivity logout</td>
+<td>a forgotten till logs itself out overnight</td>
+</tr>
+<tr>
+<td>Logout</td>
+<td><strong>server-side revocation</strong> (<code>logout</code> function)</td>
+<td>the refresh token is revoked, not just dropped client-side</td>
+</tr>
+<tr>
+<td>Password changes</td>
+<td>recent re-auth + current password required</td>
+<td>account-takeover hygiene</td>
+</tr>
+</tbody>
+</table>
+<p>Lifecycle:</p>
+<pre><code>login (email+password | phone OTP) -&gt; JWT (1h) + refresh token
+   -&gt; app silently refreshes (rotation) for up to 24h
+   -&gt; forced re-login at timebox / 12h idle / server logout
+</code></pre>
+<p>PWA guidance: supabase-js persists the session locally — acceptable on
+the shop's own phone thanks to the timebox; add biometric re-auth in
+the app later if tills are shared more widely.</p>
+<p>Claims in the JWT: <code>sub</code> (user id), <code>app_role</code>, <code>aal</code> (assurance level,
+rises with 2FA), <code>exp</code>. Treat <code>app_role</code> as a UI hint only —
+authorisation always re-checks <code>members</code>.</p>
+<h2>Defense in depth (how it all fits)</h2>
+<ol>
+<li><strong>Edge</strong>: CORS, payload validation, token verification, per-function
+   role checks.</li>
+<li><strong>Database</strong>: RLS scoping (shop isolation), SECURITY DEFINER RPCs
+   with their own membership checks, grants revoked from <code>anon</code>.</li>
+<li><strong>Triggers</strong>: append-only ledgers (stock, receipts, repayments,
+   messages), immutable sale/payment fields, role-change guard.</li>
+<li><strong>Audit</strong>: every document is an immutable snapshot; every SMS and
+   STK request is logged; nothing sensitive is deletable.</li>
+</ol>
+<h2>Verifying</h2>
+<pre><code class="language-bash">supabase db reset
+supabase functions serve --no-verify-jwt &amp;
+./scripts/smoke-permissions.sh   # 12 checks: the contested matrix rows,
+                                 # positive controls, SMS cost rule,
+                                 # and the daily-summary scoping leak
+</code></pre></body></html>
