@@ -1,0 +1,244 @@
+<!doctype html><html><head><meta charset='utf-8'><title>Kabo — auth-api</title><style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         max-width: 920px; margin: 0 auto 2rem; padding: 0 1.5rem; color: #1a1a2e; line-height: 1.55; }
+  h1 { border-bottom: 3px solid #16213e; padding-bottom: .3rem; }
+  h2 { border-bottom: 1px solid #ddd; padding-bottom: .25rem; margin-top: 2.2rem; color: #16213e; }
+  h3 { color: #0f3460; margin-top: 1.6rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 14px; }
+  th, td { border: 1px solid #d5d8dc; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #16213e; color: #fff; }
+  tr:nth-child(even) { background: #f6f8fa; }
+  code { background: #eef1f5; padding: 1px 5px; border-radius: 4px;
+         font-family: ui-monospace, "Courier New", monospace; font-size: 13px; }
+  pre { background: #16213e; color: #e8e8e8; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+  pre code { background: none; color: inherit; padding: 0; }
+  a { color: #0f3460; }
+  .nav { background: #16213e; padding: 10px 16px; margin: 0 -1.5rem 1.5rem; font-size: 13px; }
+  .nav a { color: #9fd3ff; margin-right: 14px; text-decoration: none; }
+  .nav .brand { color: #fff; font-weight: bold; margin-right: 18px; }
+</style></head><body><div class="nav"><a class="brand" href="index.html">Kabo docs</a><a href="api-endpoints.html">api-endpoints</a><a href="auth-api.html">auth-api</a><a href="credit.html">credit</a><a href="database.html">database</a><a href="deployment.html">deployment</a><a href="integrations.html">integrations</a><a href="permissions.html">permissions</a><a href="receipts.html">receipts</a><a href="stock-crud.html">stock-crud</a><a href="supply-orders.html">supply-orders</a><a href="swagger.html">Swagger</a><a href="kabo.postman_collection.json">Postman</a></div><h1>Kabo Auth API</h1>
+<p>Login and signup for Kabo, exposed as Supabase Edge Functions on top of
+Supabase Auth. Roles (<code>owner</code> / <code>attendant</code>) live in <code>public.profiles</code> and
+are embedded in every JWT as the <code>app_role</code> claim.</p>
+<ul>
+<li><strong>Active:</strong> email + password signup and login.</li>
+<li><strong>Ready and waiting:</strong> phone OTP login and phone-OTP 2FA — fully
+  implemented, gated until an SMS provider is configured (checklist below).</li>
+</ul>
+<p>Base URL (local stack): <code>http://127.0.0.1:54321/functions/v1</code>
+All request/response bodies are JSON.</p>
+<h2>Conventions</h2>
+<p>Every response is an envelope:</p>
+<pre><code class="language-json">{ &quot;ok&quot;: true,  &quot;data&quot;: { ... } }
+{ &quot;ok&quot;: false, &quot;error&quot;: { &quot;code&quot;: &quot;invalid_credentials&quot;, &quot;message&quot;: &quot;...&quot; } }
+</code></pre>
+<p>Requests that act on behalf of a signed-in user require the header
+<code>Authorization: Bearer &lt;access_token&gt;</code>.</p>
+<h2>POST /signup — create an account</h2>
+<p>Request:</p>
+<pre><code class="language-json">{
+  &quot;email&quot;: &quot;owner@duka.co.ke&quot;,
+  &quot;password&quot;: &quot;duka2026&quot;,
+  &quot;full_name&quot;: &quot;Wanjiku Kamau&quot;,
+  &quot;phone&quot;: &quot;+254712345678&quot;,
+  &quot;role&quot;: &quot;owner&quot;,
+  &quot;shop_name&quot;: &quot;Mama Njeri's Duka&quot;,
+  &quot;kra_pin&quot;: &quot;P051234567X&quot;
+}
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Required</th>
+<th>Rules</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>email</code></td>
+<td>yes</td>
+<td>valid email address</td>
+</tr>
+<tr>
+<td><code>password</code></td>
+<td>yes</td>
+<td>8–72 chars, must contain letters and digits</td>
+</tr>
+<tr>
+<td><code>full_name</code></td>
+<td>yes</td>
+<td>1–120 chars</td>
+</tr>
+<tr>
+<td><code>phone</code></td>
+<td>no</td>
+<td>E.164 (e.g. <code>+254712345678</code>); kept for future phone-OTP 2FA</td>
+</tr>
+<tr>
+<td><code>role</code></td>
+<td>no</td>
+<td><code>owner</code> (default — the shop owner signs up first) or <code>attendant</code></td>
+</tr>
+<tr>
+<td><code>shop_name</code></td>
+<td>no</td>
+<td>creates the shop in the same flow and makes the user its owner</td>
+</tr>
+<tr>
+<td><code>kra_pin</code></td>
+<td>no</td>
+<td>the shop's KRA PIN, stored for receipts and tax guidance</td>
+</tr>
+</tbody>
+</table>
+<p>Response <code>201</code>:</p>
+<pre><code class="language-json">{
+  &quot;ok&quot;: true,
+  &quot;data&quot;: {
+    &quot;user&quot;: { &quot;id&quot;: &quot;…&quot;, &quot;email&quot;: &quot;owner@duka.co.ke&quot;, &quot;role&quot;: &quot;owner&quot;, &quot;full_name&quot;: &quot;…&quot;, &quot;phone&quot;: &quot;+254712345678&quot; },
+    &quot;shop&quot;: { &quot;shop_id&quot;: &quot;…&quot;, &quot;name&quot;: &quot;Mama Njeri's Duka&quot;, &quot;role&quot;: &quot;owner&quot; },
+    &quot;session&quot;: { &quot;access_token&quot;: &quot;…&quot;, &quot;refresh_token&quot;: &quot;…&quot;, &quot;token_type&quot;: &quot;bearer&quot;, &quot;expires_in&quot;: 3600, &quot;expires_at&quot;: 1796709443 }
+  }
+}
+</code></pre>
+<p>Errors: <code>400</code> validation / weak password, <code>409 email_taken</code>,
+<code>400 shop_setup_failed</code> (account is created but shop setup failed —
+retry with <code>create_shop</code> via the database API).</p>
+<p>Side effects: creates the <code>auth.users</code> row and, via trigger, the
+<code>public.profiles</code> row; with <code>shop_name</code>, also the <code>public.shops</code> row and
+the owner <code>public.members</code> row. The returned JWT carries <code>app_role</code>.</p>
+<h2>POST /login — sign in</h2>
+<p><strong>Email + password</strong> (active):</p>
+<pre><code class="language-json">{ &quot;email&quot;: &quot;owner@duka.co.ke&quot;, &quot;password&quot;: &quot;duka2026&quot; }
+</code></pre>
+<p><strong>Phone + OTP</strong> (ready and waiting — see activation checklist):</p>
+<pre><code class="language-json">{ &quot;phone&quot;: &quot;+254712345678&quot; }                  // step 1: request an OTP
+{ &quot;phone&quot;: &quot;+254712345678&quot;, &quot;code&quot;: &quot;123456&quot; } // step 2: verify and sign in
+</code></pre>
+<p>Response <code>200</code>:</p>
+<pre><code class="language-json">{
+  &quot;ok&quot;: true,
+  &quot;data&quot;: {
+    &quot;user&quot;: { &quot;id&quot;: &quot;…&quot;, &quot;email&quot;: &quot;…&quot;, &quot;role&quot;: &quot;owner&quot; },
+    &quot;profile&quot;: { &quot;id&quot;: &quot;…&quot;, &quot;role&quot;: &quot;owner&quot;, &quot;full_name&quot;: &quot;…&quot;, &quot;phone&quot;: &quot;…&quot; },
+    &quot;session&quot;: { &quot;access_token&quot;: &quot;…&quot;, &quot;refresh_token&quot;: &quot;…&quot;, &quot;token_type&quot;: &quot;bearer&quot;, &quot;expires_in&quot;: 3600, &quot;expires_at&quot;: 1796709443 }
+  }
+}
+</code></pre>
+<p>Errors: <code>400 bad_request</code> (missing fields), <code>401 invalid_credentials</code>
+(deliberately vague — never reveals whether an email exists),
+<code>503 phone_auth_disabled</code> while the SMS channel is off.</p>
+<h2>POST /logout — end the session</h2>
+<p>Requires <code>Authorization: Bearer &lt;access_token&gt;</code>.</p>
+<p>Response <code>200</code>: <code>{ "ok": true, "data": { "signed_out": true, "user_id": "…" } }</code>
+Errors: <code>401 unauthorized</code> for a missing or invalid token.</p>
+<h2>POST /phone-2fa — phone OTP second factor</h2>
+<p>Requires <code>Authorization: Bearer &lt;access_token&gt;</code>.
+Body is <code>{ "action": "...", ...params }</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Action</th>
+<th>Params</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>status</code></td>
+<td>—</td>
+<td><strong>Live now.</strong> Lists enrolled factors and the current assurance level, and reports whether phone 2FA is active</td>
+</tr>
+<tr>
+<td><code>enroll</code></td>
+<td><code>phone</code></td>
+<td>Enrols the phone factor and sends an OTP (gated)</td>
+</tr>
+<tr>
+<td><code>challenge</code></td>
+<td><code>factor_id</code></td>
+<td>Re-sends an OTP (gated)</td>
+</tr>
+<tr>
+<td><code>verify</code></td>
+<td><code>factor_id</code>, <code>code</code>, <code>challenge_id</code>?</td>
+<td>Verifies the OTP and returns a session at the higher assurance level (gated)</td>
+</tr>
+<tr>
+<td><code>unenroll</code></td>
+<td><code>factor_id</code></td>
+<td>Removes the factor (gated)</td>
+</tr>
+</tbody>
+</table>
+<p><code>status</code> response:</p>
+<pre><code class="language-json">{
+  &quot;ok&quot;: true,
+  &quot;data&quot;: {
+    &quot;user_id&quot;: &quot;…&quot;,
+    &quot;assurance_level&quot;: &quot;aal1&quot;,
+    &quot;factors&quot;: [],
+    &quot;phone_2fa_ready&quot;: true,
+    &quot;phone_2fa_active&quot;: false,
+    &quot;note&quot;: &quot;Implementation is ready and waiting. Activate with Twilio credentials + KABO_PHONE_AUTH_ENABLED=true.&quot;
+  }
+}
+</code></pre>
+<p>Gated actions return <code>503 phone_auth_disabled</code> until activation.</p>
+<h2>Activation checklist — phone OTP login &amp; 2FA</h2>
+<ol>
+<li>Create a Twilio account and a <strong>Messaging Service SID</strong>.</li>
+<li>Export the credentials (never commit them — see <code>.env.example</code>):
+   <code>bash
+   export SUPABASE_AUTH_SMS_TWILIO_ACCOUNT_SID=ACxxx
+   export SUPABASE_AUTH_SMS_TWILIO_MESSAGE_SERVICE_SID=MGxxx
+   export SUPABASE_AUTH_SMS_TWILIO_AUTH_TOKEN=xxx</code></li>
+<li>In <code>supabase/config.jsonc</code> set:</li>
+<li><code>auth.sms.enabled = true</code> and <code>auth.sms.twilio.enabled = true</code></li>
+<li><code>auth.mfa.phone.enroll_enabled = true</code> and <code>auth.mfa.phone.verify_enabled = true</code></li>
+<li>Restart the stack (<code>supabase stop &amp;&amp; supabase start</code>).</li>
+<li>Start the functions with <code>KABO_PHONE_AUTH_ENABLED=true</code>.</li>
+<li>Verify with <code>./scripts/smoke-auth.sh</code> — the gated cases flip from <code>503</code>
+   to success statuses automatically.</li>
+</ol>
+<p>For local testing without a provider, set <code>auth.sms.test_otp</code> in
+<code>supabase/config.jsonc</code> instead of step 1–2.</p>
+<h2>Roles and permissions</h2>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Owner</th>
+<th>Attendant</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sell (POS), record stock intake</td>
+<td>✓</td>
+<td>✓</td>
+</tr>
+<tr>
+<td>Expenses, P&amp;L reports, settings</td>
+<td>✓</td>
+<td>—</td>
+</tr>
+<tr>
+<td>Invite/remove attendants, shop setup</td>
+<td>✓</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<p>Role changes are blocked at the database level except for privileged
+services; the shop-level rules land with the database schema work
+(<code>feat/db-schema</code>), backed by row-level security per shop.</p>
+<h2>Local testing</h2>
+<pre><code class="language-bash">supabase start
+supabase functions serve --no-verify-jwt   # local only
+./scripts/smoke-auth.sh
+</code></pre>
+<p>When deploying, <code>signup</code> and <code>login</code> must be deployed with
+<code>--no-verify-jwt</code> (callers have no token yet); <code>logout</code> and <code>phone-2fa</code>
+can run with normal JWT verification.</p></body></html>

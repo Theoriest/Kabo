@@ -1,0 +1,441 @@
+<!doctype html><html><head><meta charset='utf-8'><title>Kabo — api-endpoints</title><style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         max-width: 920px; margin: 0 auto 2rem; padding: 0 1.5rem; color: #1a1a2e; line-height: 1.55; }
+  h1 { border-bottom: 3px solid #16213e; padding-bottom: .3rem; }
+  h2 { border-bottom: 1px solid #ddd; padding-bottom: .25rem; margin-top: 2.2rem; color: #16213e; }
+  h3 { color: #0f3460; margin-top: 1.6rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 14px; }
+  th, td { border: 1px solid #d5d8dc; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #16213e; color: #fff; }
+  tr:nth-child(even) { background: #f6f8fa; }
+  code { background: #eef1f5; padding: 1px 5px; border-radius: 4px;
+         font-family: ui-monospace, "Courier New", monospace; font-size: 13px; }
+  pre { background: #16213e; color: #e8e8e8; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+  pre code { background: none; color: inherit; padding: 0; }
+  a { color: #0f3460; }
+  .nav { background: #16213e; padding: 10px 16px; margin: 0 -1.5rem 1.5rem; font-size: 13px; }
+  .nav a { color: #9fd3ff; margin-right: 14px; text-decoration: none; }
+  .nav .brand { color: #fff; font-weight: bold; margin-right: 18px; }
+</style></head><body><div class="nav"><a class="brand" href="index.html">Kabo docs</a><a href="api-endpoints.html">api-endpoints</a><a href="auth-api.html">auth-api</a><a href="credit.html">credit</a><a href="database.html">database</a><a href="deployment.html">deployment</a><a href="integrations.html">integrations</a><a href="permissions.html">permissions</a><a href="receipts.html">receipts</a><a href="stock-crud.html">stock-crud</a><a href="supply-orders.html">supply-orders</a><a href="swagger.html">Swagger</a><a href="kabo.postman_collection.json">Postman</a></div><h1>Kabo API Endpoints</h1>
+<p>The complete backend contract for the Kabo PWA — every operation the
+app needs, grouped by journey. Everything below is <strong>implemented and
+tested</strong> on the Supabase backend; this document is the single reference
+the front-end builds against.</p>
+<p>Two surfaces:</p>
+<table>
+<thead>
+<tr>
+<th>Surface</th>
+<th>Base URL</th>
+<th>Used for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>PostgREST + RPC</strong></td>
+<td><code>{SUPABASE_URL}/rest/v1</code></td>
+<td>data reads/writes and business operations (RLS + SQL functions)</td>
+</tr>
+<tr>
+<td><strong>Edge Functions</strong></td>
+<td><code>{SUPABASE_URL}/functions/v1</code></td>
+<td>auth documents, rendering, M-Pesa, SMS, AI</td>
+</tr>
+</tbody>
+</table>
+<h2>Conventions</h2>
+<ul>
+<li><strong>Headers</strong> on every request:
+  <code>apikey: {SUPABASE_ANON_KEY}</code>, <code>Authorization: Bearer {access_token}</code>
+  (except signup/login/callback), <code>Content-Type: application/json</code>.</li>
+<li><strong>Auth envelope</strong> (Edge Functions):
+  <code>{ "ok": true, "data": … }</code> / <code>{ "ok": false, "error": { "code", "message" } }</code>.</li>
+<li><strong>PostgREST/RPC</strong> returns rows or JSON directly; raised SQL exceptions
+  come back as <code>{ "message", "code": "P0001" }</code> — the messages are
+  written to be user-displayable (EN; translate to SW in the app).</li>
+<li><strong>Paging</strong>: <code>?limit=&amp;offset=&amp;order=</code> on table reads; <code>select=</code> picks
+  columns (<code>max_rows: 1000</code> server-side).</li>
+<li><strong>Idempotency</strong>: every sale carries <code>client_uuid</code>; replaying a queued
+  offline operation is a no-op (<code>"replayed": true</code>).</li>
+<li><strong>Roles</strong>: <code>owner</code> / <code>attendant</code> — the authoritative matrix lives in
+  <a href="permissions.html"><code>docs/permissions.md</code></a> (who may call what, and where
+  it is enforced).</li>
+<li><strong>Errors</strong> worth special handling: <code>401</code> re-login, <code>503 *_disabled</code>
+  integration not yet activated, <code>insufficient stock</code> / <code>exceeds the
+  outstanding balance</code> → show message on screen.</li>
+</ul>
+<hr />
+<h2>1. Accounts &amp; sessions — <code>functions/v1</code></h2>
+<p>See <a href="auth-api.html"><code>docs/auth-api.md</code></a> for full payloads.</p>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /signup</code></td>
+<td>create account (+ optional <code>shop_name</code> → shop + owner membership)</td>
+</tr>
+<tr>
+<td><code>POST /login</code></td>
+<td>email+password (active); phone+OTP (ready and waiting)</td>
+</tr>
+<tr>
+<td><code>POST /logout</code></td>
+<td>revoke session</td>
+</tr>
+<tr>
+<td><code>POST /phone-2fa</code></td>
+<td><code>status</code> / <code>enroll</code> / <code>challenge</code> / <code>verify</code> / <code>unenroll</code></td>
+</tr>
+</tbody>
+</table>
+<h2>2. Catalogue &amp; stock</h2>
+<p>See <a href="stock-crud.html"><code>docs/stock-crud.md</code></a> for the full CRUD rules.</p>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Who</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /rest/v1/product_stock</code></td>
+<td>member</td>
+<td>products + <code>on_hand</code> + <code>low_stock</code>; filters <code>?barcode=eq.X</code>, <code>?low_stock=is.true</code>, <code>?name=ilike.*ugali*</code></td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/product_stock_history</code></td>
+<td>member</td>
+<td>ledger with <code>running_on_hand</code>; filters by product, type, date</td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/products</code></td>
+<td>member</td>
+<td>raw catalogue rows</td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/products</code></td>
+<td>member</td>
+<td>add product (barcode scan)</td>
+</tr>
+<tr>
+<td><code>PATCH /rest/v1/products?id=eq.X</code></td>
+<td>member/owner</td>
+<td>name, unit, reorder_level (member); prices, barcode, is_active (<strong>owner</strong>)</td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/rpc/record_stock_movement</code></td>
+<td>member/owner</td>
+<td><strong>intake</strong> (member) / <strong>adjustment</strong> (owner)</td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/rpc/delete_product</code></td>
+<td>owner</td>
+<td>hard delete (zero movements only)</td>
+</tr>
+</tbody>
+</table>
+<h2>3. POS — the counter sale</h2>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /rest/v1/rpc/create_sale</code></td>
+<td>the atomic sale: items, payment method <code>cash</code>/<code>mpesa</code>/<code>other</code>/<code>credit</code>, <code>client_uuid</code>, <code>p_customer_id</code></td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-json">{ &quot;p_shop_id&quot;: &quot;…&quot;, &quot;p_items&quot;: [{ &quot;product_id&quot;: &quot;…&quot;, &quot;quantity&quot;: 2 }],
+  &quot;p_payment_method&quot;: &quot;mpesa&quot;, &quot;p_mpesa_reference&quot;: &quot;SGH7K2LM9P&quot;,
+  &quot;p_client_uuid&quot;: &quot;…&quot;, &quot;p_customer_id&quot;: null }
+</code></pre>
+<p>Response: <code>sale_id</code>, <code>receipt_number</code>, <code>total_amount</code>, <code>payment_status</code>,
+<code>receipt_id</code>, <code>document_number</code>, <code>replayed</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /rest/v1/sales</code></td>
+<td>sale history (<code>?sold_at=gte.…</code>, <code>?customer_id=eq.X</code>)</td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/sale_items?sale_id=eq.X</code></td>
+<td>receipt lines (with <code>line_total</code>, <code>line_profit</code>)</td>
+</tr>
+<tr>
+<td><code>PATCH /rest/v1/sales?id=eq.X</code></td>
+<td><strong>only</strong> <code>mpesa_reference</code> (type the M-Pesa code in later)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Counter flow</strong> (customer with a basket): search per item
+(<code>product_stock?barcode=</code> / <code>?name=ilike.</code>) → build the cart client-side
+→ payment:
+- cash → <code>create_sale</code> with <code>cash</code> (done),
+- M-Pesa → <code>mpesa-stk</code> (below), poll <code>status</code>, then <code>create_sale</code> with
+  the receipt reference,
+- loan/credit → <code>create_sale</code> with <code>credit</code> + <code>customer_id</code> (section 4).</p>
+<h2>4. Customers &amp; credit (duka book)</h2>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Who</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET/POST /rest/v1/customers</code>, <code>PATCH ?id=eq.X</code></td>
+<td>member</td>
+<td>customer list (name, phone)</td>
+</tr>
+<tr>
+<td><code>DELETE /rest/v1/customers?id=eq.X</code></td>
+<td>owner</td>
+<td>only customers without history</td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/rpc/record_repayment</code></td>
+<td>member</td>
+<td>collect money (allocated to a sale or general)</td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/rpc/customer_statement</code></td>
+<td>member</td>
+<td>totals + per-sale balances + repayments</td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/rpc/customer_balance</code></td>
+<td>member</td>
+<td>what one customer owes</td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/customer_balances</code></td>
+<td>member</td>
+<td>everyone's balance (duka book screen)</td>
+</tr>
+</tbody>
+</table>
+<h2>5. Supply orders (shop-to-shop)</h2>
+<p>See <a href="supply-orders.html"><code>docs/supply-orders.md</code></a>.</p>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Who</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /rest/v1/rpc/create_supply_order</code></td>
+<td>member</td>
+<td>draft invoice from own catalogue → returns <code>qr_token</code></td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/rpc/issue_supply_order</code></td>
+<td>member</td>
+<td>stock out + <code>supply_invoice</code> receipt + QR ready</td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/rpc/resolve_supply_order</code></td>
+<td>member</td>
+<td><strong>QR scan</strong> → binds the shop, returns invoice lines</td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/rpc/accept_supply_order</code></td>
+<td>member</td>
+<td>per-line intake + supplier sale + <code>supply_grn</code> receipt</td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/rpc/reject_supply_order</code></td>
+<td>member</td>
+<td>everything returns to the supplier</td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/rpc/pay_supply_order</code></td>
+<td><strong>owner</strong></td>
+<td>pay (cash / M-Pesa reference; STK later writes the same rows)</td>
+</tr>
+<tr>
+<td><code>POST /rest/v1/rpc/delete_supply_order</code></td>
+<td>owner</td>
+<td>discard drafts</td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/supply_order_balances</code></td>
+<td>both shops</td>
+<td>paid / outstanding per order</td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/supply_orders</code>, <code>GET /rest/v1/supply_order_items</code></td>
+<td>both shops</td>
+<td>order history</td>
+</tr>
+</tbody>
+</table>
+<h2>6. Receipts &amp; templates</h2>
+<p>See <a href="receipts.html"><code>docs/receipts.md</code></a>.</p>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Who</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /rest/v1/receipts</code></td>
+<td>member</td>
+<td>issued documents (filter by <code>receipt_type</code>, <code>sale_id</code>, …)</td>
+</tr>
+<tr>
+<td><code>GET/POST /rest/v1/receipt_templates</code>, <code>PATCH</code>, <code>DELETE</code></td>
+<td>owner</td>
+<td>layout management (<code>config</code>, <code>paper_width_mm</code>, <code>language</code>)</td>
+</tr>
+<tr>
+<td><code>POST functions/v1/receipt-render</code></td>
+<td>member</td>
+<td><code>{ receipt_id, format: "html" \| "escpos" \| "pdf" }</code></td>
+</tr>
+</tbody>
+</table>
+<h2>7. Payments (M-Pesa)</h2>
+<p>See <a href="integrations.html"><code>docs/integrations.md</code></a>.</p>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST functions/v1/mpesa-stk</code></td>
+<td>STK push (pre-payment or for a sale/supply order; owner for suppliers)</td>
+</tr>
+<tr>
+<td><code>POST functions/v1/mpesa-stk {action:"status"}</code></td>
+<td>poll until <code>complete</code></td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/payment_requests</code></td>
+<td>request audit for the shop</td>
+</tr>
+</tbody>
+</table>
+<h2>8. SMS &amp; summaries</h2>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST functions/v1/sms-send</code></td>
+<td>free text or <code>event: "low_stock" \| "daily_summary"</code>; <code>dry_run</code> previews</td>
+</tr>
+<tr>
+<td><code>POST functions/v1/daily-summary</code></td>
+<td>end-of-day summaries (user token or cron secret)</td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/outbound_messages</code></td>
+<td>SMS log (cost review)</td>
+</tr>
+</tbody>
+</table>
+<h2>9. AI assistant</h2>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST functions/v1/ai-assistant</code></td>
+<td><code>{ question, lang }</code> → <code>{ answer, sources, disclaimer }</code></td>
+</tr>
+</tbody>
+</table>
+<h2>10. Reports</h2>
+<table>
+<thead>
+<tr>
+<th>Method &amp; path</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>POST /rest/v1/rpc/pnl</code></td>
+<td><code>{ p_shop_id, p_from, p_to }</code> → revenue, COGS, gross, expenses, net</td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/product_stock?low_stock=is.true</code></td>
+<td>low-stock alert list</td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/customer_balances</code></td>
+<td>outstanding credit</td>
+</tr>
+<tr>
+<td><code>GET /rest/v1/supply_order_balances</code></td>
+<td>supplier account</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>Journey maps</h2>
+<p><strong>Counter sale (cash)</strong> — <code>product_stock</code> search → <code>create_sale</code>
+(cash, <code>client_uuid</code>) → <code>receipt-render</code> (escpos) → print.</p>
+<p><strong>Counter sale (M-Pesa STK)</strong> — cart → <code>mpesa-stk</code> → poll
+<code>mpesa-stk status</code> → <code>create_sale</code> (mpesa + reference) → print.</p>
+<p><strong>Counter sale (credit)</strong> — <code>customers</code> (create/find) → <code>create_sale</code>
+(credit + customer) → later <code>record_repayment</code> → <code>receipt-render</code>
+(repayment slip).</p>
+<p><strong>Supplier delivery</strong> — supplier: <code>create_supply_order</code> →
+<code>issue_supply_order</code> → shows QR. Shop: scan → <code>resolve_supply_order</code> →
+check package → <code>accept_supply_order</code> (per-line) → <code>pay_supply_order</code>
+(owner) → <code>supply_grn</code> + invoice printable.</p>
+<p><strong>End of day</strong> — <code>daily-summary</code> (scheduled) + <code>pnl</code> dashboard +
+<code>outbound_messages</code> cost check.</p>
+<h2>Offline sync notes (PWA)</h2>
+<ul>
+<li>Queue writes with client-generated <code>client_uuid</code>s in IndexedDB;
+  <code>create_sale</code> and friends replay safely (<code>replayed: true</code>).</li>
+<li>Reads can be cached; stock levels always come from
+  <code>product_stock</code> (derived, never stale-cached for checkout).</li>
+<li>Scans that fail offline fall back to manual search/entry (scope).</li>
+</ul>
+<h2>What is not exposed (deliberately)</h2>
+<ul>
+<li>Direct writes to <code>stock_movements</code>, <code>sales</code>, <code>sale_items</code>, <code>payments</code>,
+  <code>receipts</code>, <code>credit_repayments</code> — all through the RPCs above.</li>
+<li>Service-role key — server-side only, never in the PWA.</li>
+<li>Supplier internals: a shop sees only the invoice lines of its own
+  orders, never the supplier's catalogue, costs or other sales.</li>
+</ul></body></html>

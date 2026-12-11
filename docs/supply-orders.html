@@ -1,0 +1,164 @@
+<!doctype html><html><head><meta charset='utf-8'><title>Kabo — supply-orders</title><style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         max-width: 920px; margin: 0 auto 2rem; padding: 0 1.5rem; color: #1a1a2e; line-height: 1.55; }
+  h1 { border-bottom: 3px solid #16213e; padding-bottom: .3rem; }
+  h2 { border-bottom: 1px solid #ddd; padding-bottom: .25rem; margin-top: 2.2rem; color: #16213e; }
+  h3 { color: #0f3460; margin-top: 1.6rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 14px; }
+  th, td { border: 1px solid #d5d8dc; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #16213e; color: #fff; }
+  tr:nth-child(even) { background: #f6f8fa; }
+  code { background: #eef1f5; padding: 1px 5px; border-radius: 4px;
+         font-family: ui-monospace, "Courier New", monospace; font-size: 13px; }
+  pre { background: #16213e; color: #e8e8e8; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+  pre code { background: none; color: inherit; padding: 0; }
+  a { color: #0f3460; }
+  .nav { background: #16213e; padding: 10px 16px; margin: 0 -1.5rem 1.5rem; font-size: 13px; }
+  .nav a { color: #9fd3ff; margin-right: 14px; text-decoration: none; }
+  .nav .brand { color: #fff; font-weight: bold; margin-right: 18px; }
+</style></head><body><div class="nav"><a class="brand" href="index.html">Kabo docs</a><a href="api-endpoints.html">api-endpoints</a><a href="auth-api.html">auth-api</a><a href="credit.html">credit</a><a href="database.html">database</a><a href="deployment.html">deployment</a><a href="integrations.html">integrations</a><a href="permissions.html">permissions</a><a href="receipts.html">receipts</a><a href="stock-crud.html">stock-crud</a><a href="supply-orders.html">supply-orders</a><a href="swagger.html">Swagger</a><a href="kabo.postman_collection.json">Postman</a></div><h1>Kabo Supply Orders</h1>
+<p>Shop-to-shop deliveries: a wholesaler (still just a Kabo shop — there is
+no separate "supplier" entity) builds an invoice from their catalogue,
+shows a QR code, and the receiving shop scans it, confirms the delivery
+line by line, takes the stock in and pays.</p>
+<pre><code>supplier                          QR                        receiving shop
+create_supply_order  -&gt;  issue_supply_order  -&gt;  resolve_supply_order (scan)
+   (draft)               (stock out, invoice)      (claimed)
+                                                        |
+                                accept_supply_order ----+---&gt; intake + goods-received note
+                                reject_supply_order ----+---&gt; everything returned
+                                                        |
+                        pay_supply_order (cash / M-Pesa reference, owner only)
+                                                        |
+                                                    completed
+</code></pre>
+<h2>Lifecycle</h2>
+<p><code>draft → issued → claimed → accepted → completed</code>, with <code>rejected</code> as
+the escape hatch. Statuses are enforced by the functions below.</p>
+<h2>Stock &amp; money semantics</h2>
+<table>
+<thead>
+<tr>
+<th>Moment</th>
+<th>Supplier's books</th>
+<th>Receiving shop's books</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>issue</strong></td>
+<td>stock deducted (<code>sale</code> ledger movements, linked to the order); <strong>invoice document issued</strong></td>
+<td>—</td>
+</tr>
+<tr>
+<td><strong>accept</strong></td>
+<td>sale recognised (revenue + P&amp;L) for exactly the accepted lines; unaccepted goods return as compensating <code>adjustment</code> movements</td>
+<td>intake at <strong>invoice prices</strong> (= their real cost), products matched/created by barcode; <strong>goods-received note issued</strong></td>
+</tr>
+<tr>
+<td><strong>reject</strong></td>
+<td>everything returns as <code>adjustment</code> movements</td>
+<td>nothing taken in</td>
+</tr>
+<tr>
+<td><strong>pay</strong></td>
+<td>payment recorded against their sale</td>
+<td>payer-visible (<code>payments.payer_shop_id</code>)</td>
+</tr>
+</tbody>
+</table>
+<p>Notes:</p>
+<ul>
+<li>The supplier's stock leaves <strong>at issue</strong> (the goods physically travel),
+  but revenue is recognised <strong>at acceptance</strong> — so a short delivery can
+  never overstate sales, and the ledger stays append-only.</li>
+<li>The receiving shop's cost price is the invoice price: profit per item
+  is answerable from the first sale onward.</li>
+<li>Lines the receiver's catalogue doesn't know are <strong>auto-created by
+  barcode</strong> (cost = invoice price, initial selling price = cost — set
+  your margin afterwards).</li>
+</ul>
+<h2>Functions (PostgREST RPC)</h2>
+<table>
+<thead>
+<tr>
+<th>Function</th>
+<th>Who</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>create_supply_order(shop_id, items[], reference?, note?)</code></td>
+<td>member</td>
+<td>draft from the supplier's catalogue; returns <code>qr_token</code></td>
+</tr>
+<tr>
+<td><code>issue_supply_order(order_id)</code></td>
+<td>member of supplier</td>
+<td>checks/deducts stock, status <code>issued</code>, issues <code>supply_invoice</code> receipt</td>
+</tr>
+<tr>
+<td><code>resolve_supply_order(qr_token, shop_id)</code></td>
+<td>member of receiver</td>
+<td><strong>the QR scan</strong> — binds the shop (<code>claimed</code>) and returns the invoice lines</td>
+</tr>
+<tr>
+<td><code>accept_supply_order(order_id, accepted[]?)</code></td>
+<td>member of receiver</td>
+<td>per-line intake + supplier sale + <code>supply_grn</code> receipt</td>
+</tr>
+<tr>
+<td><code>reject_supply_order(order_id, reason?)</code></td>
+<td>member of receiver</td>
+<td>all goods return to the supplier</td>
+</tr>
+<tr>
+<td><code>pay_supply_order(order_id, amount, method, reference?)</code></td>
+<td><strong>owner</strong> of receiver</td>
+<td>manual payment now (STK push later writes the same rows); fully paid ⇒ <code>completed</code></td>
+</tr>
+<tr>
+<td><code>delete_supply_order(order_id)</code></td>
+<td><strong>owner</strong> of supplier</td>
+<td>drafts only</td>
+</tr>
+</tbody>
+</table>
+<p>Items look like <code>[{"product_id": "…", "quantity": 10, "unit_price": 150}]</code>
+(<code>unit_price</code> defaults to the product's selling price). Acceptance takes
+<code>[{"item_id": "…", "quantity": 9}]</code>; omitted lines default to their full
+invoiced quantity.</p>
+<p>The <code>supply_order_balances</code> view gives <code>paid_amount</code> and <code>balance</code> per
+order to both parties.</p>
+<h2>Documents</h2>
+<p>Issuing produces a <code>supply_invoice</code> receipt on the supplier's side and
+acceptance a <code>supply_grn</code> (goods-received note) on the receiver's —
+both immutable snapshots printable through <code>receipt-render</code>
+(see <a href="receipts.html">receipts.md</a>).</p>
+<h2>Security notes</h2>
+<ul>
+<li><strong>The QR token is a capability, not authorisation</strong>: whoever scans it
+  must still be signed in and a member of the claiming shop. A leaked
+  QR photo without an account gets nothing.</li>
+<li>Both shops see the order (RLS on <code>supply_orders</code>/<code>supply_order_items</code>);
+  outsiders see neither.</li>
+<li>Payment is <strong>owner-only</strong> and cannot exceed the outstanding balance;
+  payment rows are immutable except the M-Pesa reference (typed in by
+  hand until Daraja go-live).</li>
+<li>Cross-shop data exposure is limited to the traded document: the
+  receiver never sees the supplier's other sales, stock or prices —
+  only the invoice lines.</li>
+</ul>
+<h2>Not in this surface (logged for later)</h2>
+<ul>
+<li>Expiry of unclaimed QR orders</li>
+<li>Delivery notes/attachments (Storage bucket work)</li>
+<li>Automatic STK push to pay the supplier (comes with Daraja)</li>
+<li>Returns <em>after</em> acceptance (customer returns are a separate flow)</li>
+</ul>
+<h2>Verifying</h2>
+<pre><code class="language-bash">supabase db reset
+./scripts/smoke-supply.sh   # 30 checks: full lifecycle, ledger maths,
+                            # permissions, isolation, rejection, payments
+</code></pre></body></html>

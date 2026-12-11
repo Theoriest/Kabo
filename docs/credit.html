@@ -1,0 +1,115 @@
+<!doctype html><html><head><meta charset='utf-8'><title>Kabo — credit</title><style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         max-width: 920px; margin: 0 auto 2rem; padding: 0 1.5rem; color: #1a1a2e; line-height: 1.55; }
+  h1 { border-bottom: 3px solid #16213e; padding-bottom: .3rem; }
+  h2 { border-bottom: 1px solid #ddd; padding-bottom: .25rem; margin-top: 2.2rem; color: #16213e; }
+  h3 { color: #0f3460; margin-top: 1.6rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 14px; }
+  th, td { border: 1px solid #d5d8dc; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #16213e; color: #fff; }
+  tr:nth-child(even) { background: #f6f8fa; }
+  code { background: #eef1f5; padding: 1px 5px; border-radius: 4px;
+         font-family: ui-monospace, "Courier New", monospace; font-size: 13px; }
+  pre { background: #16213e; color: #e8e8e8; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+  pre code { background: none; color: inherit; padding: 0; }
+  a { color: #0f3460; }
+  .nav { background: #16213e; padding: 10px 16px; margin: 0 -1.5rem 1.5rem; font-size: 13px; }
+  .nav a { color: #9fd3ff; margin-right: 14px; text-decoration: none; }
+  .nav .brand { color: #fff; font-weight: bold; margin-right: 18px; }
+</style></head><body><div class="nav"><a class="brand" href="index.html">Kabo docs</a><a href="api-endpoints.html">api-endpoints</a><a href="auth-api.html">auth-api</a><a href="credit.html">credit</a><a href="database.html">database</a><a href="deployment.html">deployment</a><a href="integrations.html">integrations</a><a href="permissions.html">permissions</a><a href="receipts.html">receipts</a><a href="stock-crud.html">stock-crud</a><a href="supply-orders.html">supply-orders</a><a href="swagger.html">Swagger</a><a href="kabo.postman_collection.json">Postman</a></div><h1>Kabo Credit (the duka book)</h1>
+<p>"Loan" in the shop owner's words means <strong>shop credit</strong>: the customer
+takes goods today and pays later, in one go or in instalments (cash or
+M-Pesa reference). Kabo tracks the book, not the lending — no interest,
+no external lender (that is a later partnership).</p>
+<h2>Model</h2>
+<ul>
+<li><code>customers</code> — per shop (name, phone), the minimum personal data the
+  flow needs (Kenya Data Protection Act, 2019).</li>
+<li>A <strong>credit sale is a normal sale</strong> — items, stock deduction, receipt —
+  with <strong>no payment row</strong>. The balance is <em>derived</em>: sale totals minus
+  repayments. Nothing to drift out of sync.</li>
+<li><code>credit_repayments</code> — an append-only ledger of money coming back.
+  Corrections are new rows (same rule as stock movements).</li>
+<li>Customers with sale or repayment history can never be deleted —
+  the book keeps its pages (<code>on delete restrict</code>).</li>
+</ul>
+<h2>Functions (PostgREST RPC)</h2>
+<table>
+<thead>
+<tr>
+<th>Function</th>
+<th>Who</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>create_sale(..., p_customer_id)</code></td>
+<td>member</td>
+<td><code>payment_method: "credit"</code> writes the sale <strong>without</strong> a payment row and needs a customer</td>
+</tr>
+<tr>
+<td><code>record_repayment(shop_id, customer_id, amount, method, sale_id?, reference?)</code></td>
+<td>member</td>
+<td>collects money; optionally allocated to one sale; issues a repayment-slip receipt</td>
+</tr>
+<tr>
+<td><code>customer_statement(customer_id, from?, to?)</code></td>
+<td>member</td>
+<td>credit total, repaid total, balance, per-sale balances and the repayment list</td>
+</tr>
+<tr>
+<td><code>customer_balance(customer_id)</code></td>
+<td>member</td>
+<td>what the customer owes right now</td>
+</tr>
+<tr>
+<td><code>customer_balances</code> (view)</td>
+<td>member</td>
+<td>all customers with their balances</td>
+</tr>
+</tbody>
+</table>
+<p>Repayments are capped: never more than the target sale's balance (when
+allocated) or the customer's overall balance (when unallocated), and a
+settled customer cannot be overpaid.</p>
+<h2>POS integration</h2>
+<p>The counter flow is one <code>create_sale</code> call:</p>
+<pre><code class="language-json">{
+  &quot;p_shop_id&quot;: &quot;…&quot;,
+  &quot;p_items&quot;: [{ &quot;product_id&quot;: &quot;…&quot;, &quot;quantity&quot;: 2 }],
+  &quot;p_payment_method&quot;: &quot;credit&quot;,
+  &quot;p_customer_id&quot;: &quot;…&quot;
+}
+</code></pre>
+<p><code>payment_status</code> in the response is <code>"credit"</code> (vs <code>"paid"</code>). Cash and
+M-Pesa sales behave exactly as before; only <code>credit</code> defers the money.</p>
+<h2>Documents</h2>
+<ul>
+<li>The sale receipt carries the customer's name and phone (for them to
+  keep).</li>
+<li>Every repayment issues an immutable <strong>repayment slip</strong>
+  (<code>receipt_type: repayment</code>), printable via <code>receipt-render</code>
+  (<a href="receipts.html">receipts.md</a>) — the customer's proof of payment.</li>
+</ul>
+<h2>Security &amp; privacy notes</h2>
+<ul>
+<li>Customer rows are scoped to their shop by RLS; outsiders see nothing.</li>
+<li>Personal data kept: name + phone. No ID numbers, no addresses — add
+  fields only with a stated purpose.</li>
+<li>Repayments are append-only and receipted, so a shop attendant cannot
+  quietly erase a customer's payment history.</li>
+<li>Statements only answer about customers of shops the caller belongs to.</li>
+</ul>
+<h2>Not in this surface (logged for later)</h2>
+<ul>
+<li>Interest, repayment schedules or credit limits (lending is out of MVP)</li>
+<li>SMS reminders to customers (comes with the SMS integration)</li>
+<li>Splitting one repayment across several sales automatically
+  (unallocated repayments already cover the balance)</li>
+</ul>
+<h2>Verifying</h2>
+<pre><code class="language-bash">supabase db reset
+./scripts/smoke-credit.sh   # 26 checks: credit sales, allocation,
+                            # caps, statements, immutability, isolation
+</code></pre></body></html>

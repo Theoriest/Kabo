@@ -1,0 +1,203 @@
+<!doctype html><html><head><meta charset='utf-8'><title>Kabo — receipts</title><style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         max-width: 920px; margin: 0 auto 2rem; padding: 0 1.5rem; color: #1a1a2e; line-height: 1.55; }
+  h1 { border-bottom: 3px solid #16213e; padding-bottom: .3rem; }
+  h2 { border-bottom: 1px solid #ddd; padding-bottom: .25rem; margin-top: 2.2rem; color: #16213e; }
+  h3 { color: #0f3460; margin-top: 1.6rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 14px; }
+  th, td { border: 1px solid #d5d8dc; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #16213e; color: #fff; }
+  tr:nth-child(even) { background: #f6f8fa; }
+  code { background: #eef1f5; padding: 1px 5px; border-radius: 4px;
+         font-family: ui-monospace, "Courier New", monospace; font-size: 13px; }
+  pre { background: #16213e; color: #e8e8e8; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+  pre code { background: none; color: inherit; padding: 0; }
+  a { color: #0f3460; }
+  .nav { background: #16213e; padding: 10px 16px; margin: 0 -1.5rem 1.5rem; font-size: 13px; }
+  .nav a { color: #9fd3ff; margin-right: 14px; text-decoration: none; }
+  .nav .brand { color: #fff; font-weight: bold; margin-right: 18px; }
+</style></head><body><div class="nav"><a class="brand" href="index.html">Kabo docs</a><a href="api-endpoints.html">api-endpoints</a><a href="auth-api.html">auth-api</a><a href="credit.html">credit</a><a href="database.html">database</a><a href="deployment.html">deployment</a><a href="integrations.html">integrations</a><a href="permissions.html">permissions</a><a href="receipts.html">receipts</a><a href="stock-crud.html">stock-crud</a><a href="supply-orders.html">supply-orders</a><a href="swagger.html">Swagger</a><a href="kabo.postman_collection.json">Postman</a></div><h1>Kabo Receipts &amp; Templates</h1>
+<p>Every document Kabo produces is stored as a <strong>receipt</strong>: the sales
+receipt handed to a customer, the supplier's invoice and the
+goods-received note (from the supply-order flow), and credit repayment
+slips. This is the layer that makes "store all these receipts" and
+"print them again later" work.</p>
+<h2>Design: data vs presentation</h2>
+<table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>Where</th>
+<th>Changes?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Document data</td>
+<td><code>receipts.snapshot</code> (JSON)</td>
+<td><strong>Never</strong> — captured at issue time</td>
+</tr>
+<tr>
+<td>Layout</td>
+<td><code>receipt_templates.config</code></td>
+<td>Editable by the shop owner</td>
+</tr>
+<tr>
+<td>Rendering</td>
+<td><code>receipt-render</code> Edge Function</td>
+<td>Code</td>
+</tr>
+</tbody>
+</table>
+<p>The snapshot holds the document <em>as it was</em>: item names and prices at
+sale time, cashier, totals, payment references. Reprinting a receipt
+next year produces the identical document even after prices change —
+which is also what keeps the books defensible (Kenya Data Protection
+Act and tax record-keeping both reward immutability).</p>
+<p>Receipts are <strong>immutable</strong>: editing or deleting one raises
+<code>receipts are immutable; issue a new document instead</code>. Corrections are
+new documents, exactly like the stock ledger.</p>
+<h2>Tables</h2>
+<h3><code>receipt_templates</code></h3>
+<p>Per shop, presentation only.</p>
+<table>
+<thead>
+<tr>
+<th>Column</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>name</code></td>
+<td>e.g. "Classic 80mm", "Swahili kiosk slip"</td>
+</tr>
+<tr>
+<td><code>config</code></td>
+<td>JSON layout (see below)</td>
+</tr>
+<tr>
+<td><code>paper_width_mm</code></td>
+<td><code>58</code> or <code>80</code> (standard thermal rolls)</td>
+</tr>
+<tr>
+<td><code>language</code></td>
+<td><code>en</code> or <code>sw</code> — label set (Risiti/Jumla/…)</td>
+</tr>
+<tr>
+<td><code>is_default</code></td>
+<td>exactly one default per shop (unique index)</td>
+</tr>
+</tbody>
+</table>
+<p>Managed by <strong>owners only</strong>; members can read.</p>
+<h3><code>receipts</code></h3>
+<table>
+<thead>
+<tr>
+<th>Column</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>receipt_type</code></td>
+<td><code>sale</code>, <code>supply_invoice</code>, <code>supply_grn</code>, <code>repayment</code></td>
+</tr>
+<tr>
+<td><code>receipt_number</code></td>
+<td>sequential <strong>per shop + type</strong> (advisory-locked)</td>
+</tr>
+<tr>
+<td><code>template_id</code></td>
+<td>the template used at issue time (nullable)</td>
+</tr>
+<tr>
+<td><code>sale_id</code></td>
+<td>link to the sale (<code>supply_order_id</code> / <code>customer_id</code> arrive with their tables)</td>
+</tr>
+<tr>
+<td><code>snapshot</code></td>
+<td>the rendered data — immutable</td>
+</tr>
+</tbody>
+</table>
+<p>Members can read their shop's receipts; writes happen only through
+<code>issue_receipt()</code>.</p>
+<h2>Template config</h2>
+<pre><code class="language-json">{
+  &quot;header&quot;: {
+    &quot;shop_name&quot;: true,
+    &quot;phone&quot;: true,
+    &quot;kra_pin&quot;: true,
+    &quot;logo_url&quot;: &quot;https://…/logo.png&quot;,
+    &quot;extra_lines&quot;: [&quot;Biashara ya Mama Njeri&quot;]
+  },
+  &quot;title&quot;: &quot;RISITI YA MAUZO&quot;,
+  &quot;footer_lines&quot;: [&quot;Asante sana!&quot;, &quot;Karibu tena&quot;],
+  &quot;show&quot;: { &quot;cashier&quot;: true, &quot;customer&quot;: true, &quot;mpesa_reference&quot;: true },
+  &quot;labels&quot;: { &quot;total&quot;: &quot;JUMLA&quot; }
+}
+</code></pre>
+<p>Everything is optional — missing fields fall back to sensible defaults
+in the renderer (<code>supabase/functions/_shared/receipt.ts</code>).</p>
+<h2>Issuing documents</h2>
+<p><code>issue_receipt(p_shop_id, p_receipt_type, p_source_id, p_template_id?)</code>
+builds the snapshot from the live records and stores the document. It
+is called automatically:</p>
+<ul>
+<li><strong>inside <code>create_sale()</code></strong> — every sale issues its receipt in the
+  same transaction (the response carries <code>receipt_id</code> and
+  <code>document_number</code>),</li>
+<li>by the supply-order flow for invoices and goods-received notes,</li>
+<li>by the credit flow for repayment slips (next steps).</li>
+</ul>
+<h2>Rendering &amp; printing</h2>
+<p><code>POST /functions/v1/receipt-render</code> with
+<code>{ "receipt_id": "…", "format": "html" | "escpos" | "pdf" }</code> and the
+user's access token (RLS: shop members only).</p>
+<table>
+<thead>
+<tr>
+<th>Format</th>
+<th>Output</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>html</code></td>
+<td>print-ready page sized to 58mm/80mm</td>
+<td>browser print, print-to-PDF, previews</td>
+</tr>
+<tr>
+<td><code>escpos</code></td>
+<td>base64 ESC/POS byte stream</td>
+<td>thermal receipt printers (Bluetooth/USB from the PWA)</td>
+</tr>
+<tr>
+<td><code>pdf</code></td>
+<td><code>501 pdf_not_enabled</code> for now</td>
+<td>print the HTML to PDF meanwhile</td>
+</tr>
+</tbody>
+</table>
+<p>Printing is a PWA concern: the phone talks to the printer (Web
+Bluetooth / USB serial for ESC/POS, or the browser print dialog); the
+backend only renders bytes.</p>
+<h2>Security notes</h2>
+<ul>
+<li>Receipts carry business data (items sold, prices) — RLS limits reads
+  to shop members, and the render function runs with the <em>caller's</em>
+  token so the same boundary applies.</li>
+<li>Templates are owner-managed (presentation only — tampering with a
+  template cannot change stored document data).</li>
+<li>Snapshots never contain card/bank data: only what the document
+  prints (names, totals, M-Pesa references the shop typed in).</li>
+</ul>
+<h2>Verifying</h2>
+<pre><code class="language-bash">supabase db reset        # migrations + seed
+supabase functions serve --no-verify-jwt
+./scripts/smoke-receipts.sh   # 14 checks: issue, snapshot, numbering,
+                              # immutability, templates, isolation, render
+</code></pre></body></html>

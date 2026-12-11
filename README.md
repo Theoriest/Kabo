@@ -122,9 +122,26 @@ feat/credit           → main   customers, credit sales, repayments
 feat/integration-stubs → main  M-Pesa, SMS, AI (ready and waiting)
 feat/platform         → main   storage buckets, CI, deployment guide
 feat/api-endpoints    → main   the complete API endpoint contract
+feat/api-permissions  → main   permission matrix, session management
+feat/api-docs         → main   Swagger spec, Postman collection, docs site
 ```
 
 The full backend contract for the PWA is in
 [`docs/api-endpoints.md`](docs/api-endpoints.md), with the access-control
 matrix and session model in
 [`docs/permissions.md`](docs/permissions.md).
+
+## API reference & docs site
+
+```bash
+./scripts/serve-docs.sh        # renders docs/*.md -> docs/*.html and
+                               # serves the docs/ folder on :8088
+```
+
+Then open **http://127.0.0.1:8088/index.html** — every page links to the
+others (and to the markdown sources). From there:
+
+- **Swagger UI** — http://127.0.0.1:8088/swagger.html (interactive
+  OpenAPI 3.1 reference; spec in `docs/openapi.yaml`)
+- **Postman collection** — `docs/kabo.postman_collection.json`: import,
+  set `anon_key`, run *Login* — the token is captured automatically.
