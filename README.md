@@ -125,4 +125,6 @@ feat/api-endpoints    → main   the complete API endpoint contract
 ```
 
 The full backend contract for the PWA is in
-[`docs/api-endpoints.md`](docs/api-endpoints.md).
+[`docs/api-endpoints.md`](docs/api-endpoints.md), with the access-control
+matrix and session model in
+[`docs/permissions.md`](docs/permissions.md).
