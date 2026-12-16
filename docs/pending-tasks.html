@@ -1,0 +1,127 @@
+<!doctype html><html><head><meta charset='utf-8'><title>Kabo — pending-tasks</title><style>
+  body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         max-width: 920px; margin: 0 auto 2rem; padding: 0 1.5rem; color: #1a1a2e; line-height: 1.55; }
+  h1 { border-bottom: 3px solid #16213e; padding-bottom: .3rem; }
+  h2 { border-bottom: 1px solid #ddd; padding-bottom: .25rem; margin-top: 2.2rem; color: #16213e; }
+  h3 { color: #0f3460; margin-top: 1.6rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 14px; }
+  th, td { border: 1px solid #d5d8dc; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #16213e; color: #fff; }
+  tr:nth-child(even) { background: #f6f8fa; }
+  code { background: #eef1f5; padding: 1px 5px; border-radius: 4px;
+         font-family: ui-monospace, "Courier New", monospace; font-size: 13px; }
+  pre { background: #16213e; color: #e8e8e8; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+  pre code { background: none; color: inherit; padding: 0; }
+  a { color: #0f3460; }
+  .nav { background: #16213e; padding: 10px 16px; margin: 0 -1.5rem 1.5rem; font-size: 13px; }
+  .nav a { color: #9fd3ff; margin-right: 14px; text-decoration: none; }
+  .nav .brand { color: #fff; font-weight: bold; margin-right: 18px; }
+</style></head><body><div class="nav"><a class="brand" href="index.html">Kabo docs</a><a href="api-endpoints.html">api-endpoints</a><a href="auth-api.html">auth-api</a><a href="credit.html">credit</a><a href="database.html">database</a><a href="deployment.html">deployment</a><a href="integrations.html">integrations</a><a href="pending-tasks.html">pending-tasks</a><a href="permissions.html">permissions</a><a href="receipts.html">receipts</a><a href="stock-crud.html">stock-crud</a><a href="supply-orders.html">supply-orders</a><a href="swagger.html">Swagger</a><a href="kabo.postman_collection.json">Postman</a></div><h1>📌 Kabo — Pending Tasks</h1>
+<p><em>A plain-English list of everything still to do. Tick things off as they
+land, add new ones as we think of them.</em></p>
+<p><em>Last updated: 16 December 2026</em></p>
+<h2>🟢 Where we stand</h2>
+<p>The back end is <strong>done and tested</strong> — 199 checks across 10 smoke suites,
+all green, everything merged to <code>main</code>. The signup hardening (uniform
+responses, invite-only attendants, password change) is in. What's left
+splits into: wiring up Git and the online Supabase, a handful of small
+code jobs, a few decisions to make before launch, and two big stages
+(the app itself, and going live).</p>
+<h2>✅ Recently landed</h2>
+<ul>
+<li>[x] Uniform anti-enumeration signup, invite-only attendants, change-password endpoint</li>
+<li>[x] All 15 branches merged into <code>main</code> — clean tree, 199/199 tests</li>
+<li>[x] Kiswahili receipt label fix (first pass) on its own branch</li>
+<li>[x] CI now resets + seeds the database <strong>right before</strong> the test suites, so the "dirty database" false alarms can't happen</li>
+</ul>
+<h2>1️⃣ Git — small stuff first</h2>
+<ul>
+<li>[ ] <strong>Connect this repo to the remote</strong> — the remote exists on GitHub,
+      but this local repo doesn't point at it yet:
+      <code>git remote add origin &lt;your-repo-url&gt;</code>, then
+      <code>git push -u origin main</code> and <code>git push origin --all</code></li>
+<li>[ ] <strong>Watch the first CI run</strong> — the workflow has never actually
+      executed; after the push, check the Actions tab and confirm all
+      10 suites pass in the cloud</li>
+<li>[ ] <em>(Recommended)</em> Protect <code>main</code> on GitHub: require the CI check to
+      pass before anything merges</li>
+</ul>
+<h2>2️⃣ Supabase (online) — set up for building</h2>
+<ul>
+<li>[ ] <code>supabase login</code> + <code>supabase link --project-ref &lt;ref&gt;</code> — link the
+      CLI to the online project</li>
+<li>[ ] <code>supabase db push</code> — sends every migration (schema, RLS,
+      functions, storage buckets) in order</li>
+<li>[ ] <strong>Turn OFF public sign-ups in the dashboard</strong>
+      (Authentication → Email → "Enable sign ups"). Our protection
+      lives in <code>config.jsonc</code>, which only controls the <em>local</em> stack —
+      the online project is wide open until this is flipped.
+      <em>(This was vulnerability #3 in the GoTrue review.)</em></li>
+<li>[ ] Decide on "Confirm email": keep it <strong>off</strong> while there is no
+      email service; revisit with the password-recovery task below</li>
+<li>[ ] Set the Site URL — can wait until the PWA has a real address</li>
+<li>[ ] Glance at the dashboard rate limits — hosted defaults are not the
+      same as our <code>config.jsonc</code> values</li>
+<li>[ ] Copy the API keys (URL + anon key) from Settings → API — the
+      frontend will need them</li>
+<li>[ ] <strong>Decision needed:</strong> signup/login/invite/change-password are Edge
+      Functions — they only exist on the online project once deployed.
+      Either build the frontend against the local stack for now, or
+      deploy <em>just the auth functions</em> (the minimum). Integration
+      secrets, cron and the rest all wait.</li>
+</ul>
+<blockquote>
+<p>The smoke tests and CI keep using a <strong>local</strong> stack either way — the
+online project doesn't replace them.</p>
+</blockquote>
+<h2>3️⃣ Small code jobs waiting</h2>
+<ul>
+<li>[ ] <strong>Password recovery</strong> — today there is <em>no way</em> to reset a
+      forgotten password (no email service exists). Needs an SMTP
+      decision first. Real launch blocker.</li>
+<li>[ ] <strong>Email ownership policy</strong> — right now nobody proves they own the
+      email they sign up with (deliberate, because there's no SMTP).
+      Decide before launch.</li>
+<li>[ ] <strong>AI knowledge-base retrieval</strong> — the one <code>TODO</code> left in code
+      (<code>ai-assistant/index.ts</code>); answers must cite dated sources
+      (KRA, BRS, AGPO…)</li>
+<li>[ ] <strong>Staff role promotion</strong> — the database already lets an owner
+      change a member's role, but no doc or endpoint describes it.
+      Write it into <code>api-endpoints.md</code> (or add an edge function)</li>
+<li>[ ] <strong>Postman collection refresh</strong> — add <code>invite-attendant</code> and
+      <code>change-password</code>, and update Signup to the new "always 201, no
+      session" shape</li>
+<li>[ ] <strong>Stale numbers</strong> — <code>deployment.md</code> still says "eight smoke
+      suites, 138+ assertions" (it's 10 suites / 199 checks), and the
+      README branch list is missing the two newest branches</li>
+<li>[ ] <strong>More Kiswahili receipt wording</strong> — you're mid-way through
+      these; continue on <code>fix/receipt-kiswahili-labels</code></li>
+</ul>
+<h2>4️⃣ Before launch (not now — decided later)</h2>
+<ul>
+<li>[ ] Captcha keys (Turnstile) — the signup path has no bot barrier yet</li>
+<li>[ ] HaveIBeenPwned password check — the <code>change-password</code> endpoint is
+      already waiting as the remedy</li>
+<li>[ ] Sign-ups off <strong>on the real production project</strong> too (same toggle
+      as above)</li>
+<li>[ ] Privacy notice at signup (Kenya Data Protection Act, 2019)</li>
+<li>[ ] The full go-live list lives in <code>docs/deployment.md</code> §7</li>
+</ul>
+<h2>5️⃣ The two big stages</h2>
+<ul>
+<li>[ ] <strong>The PWA itself</strong> (React + Vite + Tailwind) — not started; the
+      whole backend contract is ready in <code>docs/api-endpoints.md</code>,
+      Swagger and Postman</li>
+<li>[ ] <strong>Going live</strong> — hosted Supabase final config, deploy the
+      functions, then activate integrations one at a time (M-Pesa
+      sandbox → SMS → AI; each has a checklist in <code>docs/integrations.md</code>)</li>
+</ul>
+<h2>🪤 Known traps (don't get caught twice)</h2>
+<ul>
+<li><code>smoke-db</code> and <code>smoke-credit</code> only pass on a <strong>freshly reset</strong>
+  database (they use fixed test data). Before a full local run:
+  <code>supabase db reset</code>. CI now does this automatically right before the
+  suites.</li>
+<li><code>supabase/config.jsonc</code> only governs the <strong>local</strong> stack — anything
+  auth-related must be set again in the online dashboard.</li>
+</ul></body></html>
