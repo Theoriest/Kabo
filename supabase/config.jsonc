@@ -207,7 +207,12 @@
     // Requires enable_refresh_token_rotation = true.
     "refresh_token_reuse_interval": 10,
     // Allow/disallow new user signups to your project. Existing users can still sign in.
-    "enable_signup": true,
+    // KABO: disabled on purpose — every signup must flow through the signup
+    // Edge Function (invite validation + uniform anti-enumeration response).
+    // The public GoTrue /signup endpoint would otherwise answer "user already
+    // registered" (enumeration oracle) and accept arbitrary user_metadata.role.
+    // The admin API used by the Edge Function is unaffected.
+    "enable_signup": false,
     // Allow/disallow anonymous sign-ins to your project.
     "enable_anonymous_sign_ins": false,
     // Allow/disallow testing manual linking of accounts
