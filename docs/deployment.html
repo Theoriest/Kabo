@@ -94,6 +94,11 @@ supabase db dump --data-only    # NEVER push the local seed to prod
 <td>default (JWT verified)</td>
 <td>user JWT + membership checks</td>
 </tr>
+<tr>
+<td><code>invite-attendant</code>, <code>change-password</code></td>
+<td>default (JWT verified)</td>
+<td>user JWT + owner membership / current-password checks</td>
+</tr>
 </tbody>
 </table>
 <pre><code class="language-bash">supabase functions deploy signup --no-verify-jwt
@@ -101,6 +106,7 @@ supabase functions deploy login --no-verify-jwt
 supabase functions deploy mpesa-callback --no-verify-jwt
 supabase functions deploy daily-summary --no-verify-jwt
 supabase functions deploy logout phone-2fa receipt-render mpesa-stk sms-send ai-assistant
+supabase functions deploy invite-attendant change-password
 </code></pre>
 <p>Then set secrets (never in git):</p>
 <pre><code class="language-bash">supabase secrets set KABO_CRON_SECRET=... \

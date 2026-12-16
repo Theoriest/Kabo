@@ -44,6 +44,7 @@ Deploy flags matter: functions without user JWTs do their own auth.
 | `mpesa-callback` | `--no-verify-jwt` | validated against `payment_requests` |
 | `daily-summary` | `--no-verify-jwt` | `x-kabo-cron-secret` **or** user JWT |
 | `logout`, `phone-2fa`, `receipt-render`, `mpesa-stk`, `sms-send`, `ai-assistant` | default (JWT verified) | user JWT + membership checks |
+| `invite-attendant`, `change-password` | default (JWT verified) | user JWT + owner membership / current-password checks |
 
 ```bash
 supabase functions deploy signup --no-verify-jwt
@@ -51,6 +52,7 @@ supabase functions deploy login --no-verify-jwt
 supabase functions deploy mpesa-callback --no-verify-jwt
 supabase functions deploy daily-summary --no-verify-jwt
 supabase functions deploy logout phone-2fa receipt-render mpesa-stk sms-send ai-assistant
+supabase functions deploy invite-attendant change-password
 ```
 
 Then set secrets (never in git):

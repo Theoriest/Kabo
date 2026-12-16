@@ -77,7 +77,7 @@ the front-end builds against.</p>
 <tbody>
 <tr>
 <td><code>POST /signup</code></td>
-<td>create account (+ optional <code>shop_name</code> → shop + owner membership)</td>
+<td>create account — <strong>uniform 201</strong>, no session (chain into <code>/login</code>). Owner: optional <code>shop_name</code> → shop + owner membership; attendant: <code>invite_code</code> required</td>
 </tr>
 <tr>
 <td><code>POST /login</code></td>
@@ -86,6 +86,14 @@ the front-end builds against.</p>
 <tr>
 <td><code>POST /logout</code></td>
 <td>revoke session</td>
+</tr>
+<tr>
+<td><code>POST /change-password</code></td>
+<td>rotate own password (verifies the current one first)</td>
+</tr>
+<tr>
+<td><code>POST /invite-attendant</code></td>
+<td><strong>owner</strong> issues a one-time attendant invite code (shown once)</td>
 </tr>
 <tr>
 <td><code>POST /phone-2fa</code></td>

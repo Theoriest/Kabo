@@ -21,7 +21,8 @@
 Supabase Auth. Roles (<code>owner</code> / <code>attendant</code>) live in <code>public.profiles</code> and
 are embedded in every JWT as the <code>app_role</code> claim.</p>
 <ul>
-<li><strong>Active:</strong> email + password signup and login.</li>
+<li><strong>Active:</strong> email + password signup (owner self-serve, attendant
+  invite-only), login, attendant invites, password change.</li>
 <li><strong>Ready and waiting:</strong> phone OTP login and phone-OTP 2FA — fully
   implemented, gated until an SMS provider is configured (checklist below).</li>
 </ul>
@@ -35,13 +36,29 @@ All request/response bodies are JSON.</p>
 <p>Requests that act on behalf of a signed-in user require the header
 <code>Authorization: Bearer &lt;access_token&gt;</code>.</p>
 <h2>POST /signup — create an account</h2>
-<p>Request:</p>
+<p><strong>Anti-enumeration contract.</strong> The response is uniform: it never
+reveals whether the email/phone already had an account. A duplicate
+attempt returns <strong>byte-for-byte the same 201</strong> as a fresh signup and
+creates nothing (the unique constraint still rejects it — we simply
+don't announce it). GoTrue's public <code>/auth/v1/signup</code> is disabled
+(<code>enable_signup: false</code> in <code>supabase/config.jsonc</code>), so this function
+is the only path that creates users; the oracle cannot be reached
+around it.</p>
+<p><strong>Client chaining (required).</strong> On the 201, call <code>/login</code> with the
+same credentials under a single spinner, then read <code>members</code> via
+PostgREST for <code>shop_id</code> (RLS <code>members_select_same_shop</code> lets every
+user see their own membership). A brand-new user flows straight into
+the app; a returning user with the right password lands in their
+existing account; a returning user with the wrong password gets the
+normal <code>invalid_credentials</code> error.</p>
+<h3>Owner signup (self-serve — no gate)</h3>
+<p>Strictly required: <code>email</code>, <code>password</code>, <code>full_name</code>. Everything else
+is optional.</p>
 <pre><code class="language-json">{
   &quot;email&quot;: &quot;owner@duka.co.ke&quot;,
   &quot;password&quot;: &quot;duka2026&quot;,
   &quot;full_name&quot;: &quot;Wanjiku Kamau&quot;,
   &quot;phone&quot;: &quot;+254712345678&quot;,
-  &quot;role&quot;: &quot;owner&quot;,
   &quot;shop_name&quot;: &quot;Mama Njeri's Duka&quot;,
   &quot;kra_pin&quot;: &quot;P051234567X&quot;
 }
@@ -58,7 +75,7 @@ All request/response bodies are JSON.</p>
 <tr>
 <td><code>email</code></td>
 <td>yes</td>
-<td>valid email address</td>
+<td>valid email address — the login identity</td>
 </tr>
 <tr>
 <td><code>password</code></td>
@@ -68,46 +85,91 @@ All request/response bodies are JSON.</p>
 <tr>
 <td><code>full_name</code></td>
 <td>yes</td>
-<td>1–120 chars</td>
+<td>1–120 chars — profile, receipts, audit trail</td>
 </tr>
 <tr>
 <td><code>phone</code></td>
 <td>no</td>
-<td>E.164 (e.g. <code>+254712345678</code>); kept for future phone-OTP 2FA</td>
-</tr>
-<tr>
-<td><code>role</code></td>
-<td>no</td>
-<td><code>owner</code> (default — the shop owner signs up first) or <code>attendant</code></td>
+<td>E.164 (e.g. <code>+254712345678</code>); future phone-OTP login and 2FA</td>
 </tr>
 <tr>
 <td><code>shop_name</code></td>
 <td>no</td>
-<td>creates the shop in the same flow and makes the user its owner</td>
+<td>creates the shop + owner membership in the same flow</td>
 </tr>
 <tr>
 <td><code>kra_pin</code></td>
 <td>no</td>
-<td>the shop's KRA PIN, stored for receipts and tax guidance</td>
+<td>requires <code>shop_name</code> (400 otherwise)</td>
 </tr>
 </tbody>
 </table>
-<p>Response <code>201</code>:</p>
+<p><code>role</code> is <strong>no longer part of the contract</strong>: owner is implicit.
+(Legacy <code>role: "owner"</code> is still accepted; <code>role: "attendant"</code> without
+an invite code returns <code>403 invite_required</code>.)</p>
+<p>Response <code>201</code> — identical for new and existing accounts:</p>
 <pre><code class="language-json">{
   &quot;ok&quot;: true,
   &quot;data&quot;: {
-    &quot;user&quot;: { &quot;id&quot;: &quot;…&quot;, &quot;email&quot;: &quot;owner@duka.co.ke&quot;, &quot;role&quot;: &quot;owner&quot;, &quot;full_name&quot;: &quot;…&quot;, &quot;phone&quot;: &quot;+254712345678&quot; },
-    &quot;shop&quot;: { &quot;shop_id&quot;: &quot;…&quot;, &quot;name&quot;: &quot;Mama Njeri's Duka&quot;, &quot;role&quot;: &quot;owner&quot; },
-    &quot;session&quot;: { &quot;access_token&quot;: &quot;…&quot;, &quot;refresh_token&quot;: &quot;…&quot;, &quot;token_type&quot;: &quot;bearer&quot;, &quot;expires_in&quot;: 3600, &quot;expires_at&quot;: 1796709443 }
+    &quot;message&quot;: &quot;Signup received. If this account is new it is ready — sign in to continue.&quot;,
+    &quot;next_step&quot;: &quot;login&quot;
   }
 }
 </code></pre>
-<p>Errors: <code>400</code> validation / weak password, <code>409 email_taken</code>,
-<code>400 shop_setup_failed</code> (account is created but shop setup failed —
-retry with <code>create_shop</code> via the database API).</p>
+<p>No <code>user</code>, <code>shop</code> or <code>session</code> is ever returned — a session here would
+be an existence oracle (we can only mint one on the new-account path).</p>
+<p>Errors: <code>400</code> validation / weak password / <code>kra_pin</code> without
+<code>shop_name</code> / conflicting <code>role</code>+<code>invite_code</code>; <code>403 invite_required</code>.
+There is deliberately <strong>no 409</strong> — see <a href="#security-notes">Security notes</a>.</p>
 <p>Side effects: creates the <code>auth.users</code> row and, via trigger, the
 <code>public.profiles</code> row; with <code>shop_name</code>, also the <code>public.shops</code> row and
-the owner <code>public.members</code> row. The returned JWT carries <code>app_role</code>.</p>
+the owner <code>public.members</code> row. <strong>If shop setup faults, the response
+still returns the uniform 201</strong> (a distinct error would reveal the
+email was new) — the client discovers the missing shop after login and
+recovers through the create-shop step. The returned JWT carries
+<code>app_role</code>.</p>
+<h3>Attendant signup (invite only)</h3>
+<p>Attendants cannot self-register. The body adds <code>invite_code</code>:</p>
+<pre><code class="language-json">{
+  &quot;email&quot;: &quot;attendant@duka.co.ke&quot;,
+  &quot;password&quot;: &quot;duka2026&quot;,
+  &quot;full_name&quot;: &quot;Kiprotich&quot;,
+  &quot;invite_code&quot;: &quot;KCJC26NZ&quot;
+}
+</code></pre>
+<ul>
+<li>Codes are issued by owners via <code>POST /invite-attendant</code>.</li>
+<li><strong>Single-use, 7-day expiry, bound to the nominated email</strong> — the
+  redemption must present the same address, so a leaked code is useless
+  without it.</li>
+<li>Success → the same uniform <code>201</code>; the <code>members</code> row
+  (<code>role: attendant</code>, <code>invited_by: &lt;owner&gt;</code>) is attached server-side.</li>
+<li>Failure → <code>403 invite_invalid</code> with <strong>one message covering all
+  causes</strong> (invalid / expired / already used / wrong email) so the
+  response distinguishes nothing.</li>
+<li><code>shop_name</code> / <code>kra_pin</code> are rejected on this path (<code>400</code>) — attendants
+  do not create shops at signup.</li>
+</ul>
+<h2>POST /invite-attendant — owner issues a code</h2>
+<p>Requires <code>Authorization: Bearer &lt;owner access token&gt;</code> (deploy with
+normal JWT verification).</p>
+<pre><code class="language-json">{ &quot;shop_id&quot;: &quot;…&quot;, &quot;email&quot;: &quot;attendant@duka.co.ke&quot; }
+</code></pre>
+<p>Response <code>201</code> — the plaintext code is shown <strong>exactly once</strong> (only its
+SHA-256 hash is stored):</p>
+<pre><code class="language-json">{
+  &quot;ok&quot;: true,
+  &quot;data&quot;: {
+    &quot;invite_code&quot;: &quot;KCJC26NZ&quot;,
+    &quot;email&quot;: &quot;attendant@duka.co.ke&quot;,
+    &quot;shop_id&quot;: &quot;…&quot;,
+    &quot;expires_at&quot;: &quot;2026-12-23T10:00:00.000Z&quot;,
+    &quot;note&quot;: &quot;Shown only now — share it with the attendant. Single use, this email only.&quot;
+  }
+}
+</code></pre>
+<p>Errors: <code>401</code> missing/invalid token, <code>403 forbidden</code> (not a member of
+the shop, or not its owner), <code>400</code> validation.</p>
 <h2>POST /login — sign in</h2>
 <p><strong>Email + password</strong> (active):</p>
 <pre><code class="language-json">{ &quot;email&quot;: &quot;owner@duka.co.ke&quot;, &quot;password&quot;: &quot;duka2026&quot; }
@@ -129,6 +191,21 @@ the owner <code>public.members</code> row. The returned JWT carries <code>app_ro
 <p>Errors: <code>400 bad_request</code> (missing fields), <code>401 invalid_credentials</code>
 (deliberately vague — never reveals whether an email exists),
 <code>503 phone_auth_disabled</code> while the SMS channel is off.</p>
+<h2>POST /change-password — rotate your password</h2>
+<p>Requires <code>Authorization: Bearer &lt;access_token&gt;</code>.</p>
+<pre><code class="language-json">{ &quot;current_password&quot;: &quot;duka2026&quot;, &quot;new_password&quot;: &quot;njeri2026!&quot; }
+</code></pre>
+<p>Verifies the current password server-side, then updates through the
+admin API. This is the <strong>remediation hook for future breach checks</strong>:
+when a HaveIBeenPwned check flags a password, the client sends the
+user straight here.</p>
+<p>Response <code>200</code>:</p>
+<pre><code class="language-json">{ &quot;ok&quot;: true, &quot;data&quot;: { &quot;password_updated&quot;: true, &quot;user_id&quot;: &quot;…&quot; } }
+</code></pre>
+<p>Errors: <code>400 current_password_incorrect</code>, <code>400</code> weak/identical
+password, <code>401</code> missing/invalid token.</p>
+<p>Note: changing the password does <strong>not</strong> revoke other sessions — the
+client should sign out other devices if that matters.</p>
 <h2>POST /logout — end the session</h2>
 <p>Requires <code>Authorization: Bearer &lt;access_token&gt;</code>.</p>
 <p>Response <code>200</code>: <code>{ "ok": true, "data": { "signed_out": true, "user_id": "…" } }</code>
@@ -231,14 +308,53 @@ Body is <code>{ "action": "...", ...params }</code>:</p>
 </tr>
 </tbody>
 </table>
+<p>Invite/remove attendants is <strong>live</strong>: <code>POST /invite-attendant</code> issues
+the codes; removal deletes the <code>members</code> row (RLS
+<code>members_delete_owner</code> — an owner can delete any membership of their
+shop, an attendant can remove themselves). Deleting that row is the
+<strong>RLS kill switch</strong>: the account survives and can still sign in, but
+every shop-scoped query returns empty.</p>
 <p>Role changes are blocked at the database level except for privileged
-services; the shop-level rules land with the database schema work
-(<code>feat/db-schema</code>), backed by row-level security per shop.</p>
+services; shop-level rules are enforced by row-level security per shop.</p>
+<h2>Security notes</h2>
+<ul>
+<li><strong>User enumeration.</strong> Login answers a deliberately vague
+  <code>invalid_credentials</code>; signup returns a uniform <code>201</code> for new <em>and</em>
+  existing accounts; GoTrue's public <code>/auth/v1/signup</code> is disabled so
+  the oracle cannot be reached around the edge function. Accepted
+  residuals: signup timing differs slightly between the create and
+  duplicate paths, and a rare shop-setup fault only occurs on the
+  new-account path — but neither changes the response body.</li>
+<li><strong>Signup policy.</strong> Owners self-serve (open, by design — a pure
+  invite gate would strangle adoption). Attendants only ever exist
+  through owner-issued invite codes: single-use, 7-day expiry,
+  email-bound, stored as SHA-256 hashes, claimed through an atomic
+  <code>consume_attendant_invite()</code> update that cannot double-spend.</li>
+<li><strong>Defense layers.</strong> (1) <code>enable_signup=false</code> forces every signup
+  through our validation; (2) invite validation in the function;
+  (3) RLS containment — an account with no <code>members</code> row sees zero
+  shop data even if it slips through. The service-role key never
+  leaves Edge Function secrets.</li>
+<li><strong>Rate limits.</strong> <code>supabase/config.jsonc</code> sets
+  <code>sign_in_signups = 30 / 5 min / IP</code> at the GoTrue layer. The
+  edge-function path is <strong>not</strong> IP-throttled today — enable the
+  scaffolded Turnstile/hCaptcha block in <code>config.jsonc</code> before launch
+  (needs free keys). Phone-OTP signup later adds SMS-cost economics
+  per attempt.</li>
+<li><strong>Passwords.</strong> 8–72 chars, letters + digits; <code>POST /change-password</code>
+  verifies the current password before rotating. A HaveIBeenPwned
+  k-anonymity check is planned — when it flags a password, the client
+  directs the user to <code>change-password</code>.</li>
+<li><strong>2FA.</strong> Phone-OTP second factor is built and gated on the Twilio
+  checklist above.</li>
+</ul>
 <h2>Local testing</h2>
 <pre><code class="language-bash">supabase start
 supabase functions serve --no-verify-jwt   # local only
 ./scripts/smoke-auth.sh
+./scripts/smoke-invites.sh
 </code></pre>
 <p>When deploying, <code>signup</code> and <code>login</code> must be deployed with
-<code>--no-verify-jwt</code> (callers have no token yet); <code>logout</code> and <code>phone-2fa</code>
-can run with normal JWT verification.</p></body></html>
+<code>--no-verify-jwt</code> (callers have no token yet); <code>invite-attendant</code> and
+<code>change-password</code> run <strong>with</strong> normal JWT verification, as do <code>logout</code>
+and <code>phone-2fa</code>.</p></body></html>
