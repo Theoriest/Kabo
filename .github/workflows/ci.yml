@@ -7,18 +7,38 @@ on:
 
 jobs:
   backend:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Pinned on purpose: ubuntu-latest moved to the Ubuntu 26.04 runner
+    # image in Nov 2026 and its Docker/Compose stack cannot bind the
+    # Supabase db port (54322) during `supabase start` — "address already
+    # in use" on the very first container. Stay on the battle-tested
+    # image until that's verified fixed upstream.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Supabase CLI
         uses: supabase/setup-cli@v1
         with:
-          version: latest
+          # Keep in sync with the version validated locally (199/199).
+          version: 3.5.0
 
       - name: Start local Supabase stack
-        run: supabase start
+        run: |
+          # The runner image can leave a process squatting the Supabase
+          # ports (54321-54324, 54329) — free them so the stack can bind.
+          # No-op on a clean VM. (ss is from iproute2, preinstalled.)
+          for port in 54321 54322 54323 54324 54329; do
+            sudo ss -ltnpH "sport = :${port}" \
+              | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u \
+              | xargs -r sudo kill -9 || true
+          done
+          supabase start || {
+            echo "supabase start failed once — clearing containers and retrying"
+            supabase stop || true
+            sleep 5
+            supabase start
+          }
 
       - name: Serve Edge Functions
         run: supabase functions serve --no-verify-jwt &
