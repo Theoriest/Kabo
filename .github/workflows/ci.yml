@@ -20,11 +20,16 @@ jobs:
       - name: Start local Supabase stack
         run: supabase start
 
-      - name: Apply migrations and seed
-        run: supabase db reset
-
       - name: Serve Edge Functions
         run: supabase functions serve --no-verify-jwt &
+
+      # Fresh database immediately before the run: smoke-db and
+      # smoke-credit assert against pristine seeded fixtures (fixed IDs
+      # and phone numbers), so any leftover state makes them fail
+      # spuriously. `db reset` = wipe + apply every migration + load
+      # seed.sql, in one command.
+      - name: Reset and seed the database
+        run: supabase db reset
 
       # Suite order matters: smoke-db asserts against a freshly seeded
       # database; the others create their own fixtures and are order-free.
