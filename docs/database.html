@@ -84,6 +84,10 @@ source of truth is the migrations in <a href="../supabase/migrations/"><code>sup
 <td><code>20261211010000_permission_tightening.sql</code></td>
 <td>expenses + pnl owner-only (see <a href="permissions.html">permissions.md</a>)</td>
 </tr>
+<tr>
+<td><code>20261216000000_attendant_invites.sql</code></td>
+<td><code>attendant_invites</code>, atomic <code>consume_attendant_invite()</code> (see <a href="auth-api.html">auth-api.md</a>)</td>
+</tr>
 </tbody>
 </table>
 <p>Apply with <code>supabase db reset</code> (local) — it runs migrations then
@@ -198,6 +202,61 @@ source of truth is the migrations in <a href="../supabase/migrations/"><code>sup
 </tbody>
 </table>
 <p>A trigger guarantees a shop always keeps at least one owner.</p>
+<h3><code>attendant_invites</code></h3>
+<p>Single-use attendant invite codes issued by shop owners (see
+<a href="auth-api.html">auth-api.md</a>). RLS enabled with <strong>no policies</strong> — like a
+secrets table, only the service role (Edge Functions) reads or writes it.</p>
+<table>
+<thead>
+<tr>
+<th>Column</th>
+<th>Type</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>uuid PK</td>
+<td></td>
+</tr>
+<tr>
+<td><code>shop_id</code></td>
+<td>uuid → <code>shops</code></td>
+<td>cascade on delete</td>
+</tr>
+<tr>
+<td><code>invited_by</code></td>
+<td>uuid → <code>auth.users</code></td>
+<td>the issuing owner</td>
+</tr>
+<tr>
+<td><code>email</code></td>
+<td>text</td>
+<td>invitee address the code is bound to; redemption must match</td>
+</tr>
+<tr>
+<td><code>code_hash</code></td>
+<td>text unique</td>
+<td>SHA-256 hex of the code — plaintext is never stored</td>
+</tr>
+<tr>
+<td><code>expires_at</code></td>
+<td>timestamptz</td>
+<td>7 days from issue</td>
+</tr>
+<tr>
+<td><code>used_at</code></td>
+<td>timestamptz</td>
+<td>set atomically by <code>consume_attendant_invite()</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>consume_attendant_invite(p_code_hash, p_email)</code> is a single atomic
+<code>UPDATE … RETURNING</code> (security definer, granted to <code>service_role</code>
+only): it marks <code>used_at</code> and returns the invitation exactly once —
+two racing redemptions can never both win. Empty result means
+"invalid, used, expired or wrong email", deliberately indistinguishable.</p>
 <h3><code>products</code></h3>
 <p>Catalogue. <strong>Stock level is never stored here</strong> — it is derived from the
 movement ledger (see <code>product_stock</code> view).</p>

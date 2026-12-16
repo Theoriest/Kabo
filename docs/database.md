@@ -20,6 +20,7 @@ source of truth is the migrations in [`supabase/migrations/`](../supabase/migrat
 | `20261210040000_integration_tables.sql` | payment_requests (STK audit), outbound_messages (SMS cost log) — see [integrations.md](integrations.md) |
 | `20261211000000_storage_buckets.sql` | storage buckets + shop-scoped object policies (see [deployment.md](deployment.md)) |
 | `20261211010000_permission_tightening.sql` | expenses + pnl owner-only (see [permissions.md](permissions.md)) |
+| `20261216000000_attendant_invites.sql` | `attendant_invites`, atomic `consume_attendant_invite()` (see [auth-api.md](auth-api.md)) |
 
 Apply with `supabase db reset` (local) — it runs migrations then
 [`supabase/seed.sql`](../supabase/seed.sql).
@@ -73,6 +74,27 @@ Which user belongs to which shop and with what role.
 | `invited_by` | uuid → `auth.users` | |
 
 A trigger guarantees a shop always keeps at least one owner.
+
+### `attendant_invites`
+Single-use attendant invite codes issued by shop owners (see
+[auth-api.md](auth-api.md)). RLS enabled with **no policies** — like a
+secrets table, only the service role (Edge Functions) reads or writes it.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid PK | |
+| `shop_id` | uuid → `shops` | cascade on delete |
+| `invited_by` | uuid → `auth.users` | the issuing owner |
+| `email` | text | invitee address the code is bound to; redemption must match |
+| `code_hash` | text unique | SHA-256 hex of the code — plaintext is never stored |
+| `expires_at` | timestamptz | 7 days from issue |
+| `used_at` | timestamptz | set atomically by `consume_attendant_invite()` |
+
+`consume_attendant_invite(p_code_hash, p_email)` is a single atomic
+`UPDATE … RETURNING` (security definer, granted to `service_role`
+only): it marks `used_at` and returns the invitation exactly once —
+two racing redemptions can never both win. Empty result means
+"invalid, used, expired or wrong email", deliberately indistinguishable.
 
 ### `products`
 Catalogue. **Stock level is never stored here** — it is derived from the

@@ -52,7 +52,16 @@ paths:
   /functions/v1/signup:
     post:
       tags: [Auth]
-      summary: Create an account (and optionally the first shop)
+      summary: Create an account (uniform anti-enumeration response)
+      description: >
+        Returns the SAME 201 envelope whether or not the email/phone already
+        had an account — the response never reveals existence, and a
+        duplicate attempt creates nothing. The client chains into /login
+        with the same credentials (next_step: login). Attendant signups
+        require an invite_code issued by a shop owner via
+        /invite-attendant; owners self-register without a code.
+        GoTrue's public /auth/v1/signup is disabled (enable_signup=false),
+        so this function is the only path that creates users.
       security: [{ apikey: [] }]
       requestBody:
         required: true
@@ -61,16 +70,83 @@ paths:
             schema: { $ref: "#/components/schemas/SignupRequest" }
       responses:
         "201":
-          description: Account created, session returned (auto sign-in).
+          description: >
+            Uniform success — account created, or the email/phone already
+            existed (nothing was created or changed). Identical body in
+            both cases.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SignupResponse" }
         "400": { $ref: "#/components/responses/BadRequest" }
-        "409":
-          description: email_taken — an account with this email exists.
+        "403":
+          description: >
+            invite_required (role attendant without an invite code) or
+            invite_invalid (code invalid, expired, already used, or bound
+            to a different email).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /functions/v1/invite-attendant:
+    post:
+      tags: [Auth]
+      summary: Owner issues a one-time attendant invite code
+      description: >
+        Requires an owner access token. The plaintext code is returned
+        exactly once; only its SHA-256 hash is stored. Single use, expires
+        after 7 days, and bound to the nominated email — a leaked code is
+        useless without that address.
+      security:
+        - apikey: []
+          bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InviteAttendantRequest" }
+      responses:
+        "201":
+          description: Invite created — the code is shown exactly once.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InviteAttendantResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: forbidden — not a member of the shop, or not its owner.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+  /functions/v1/change-password:
+    post:
+      tags: [Auth]
+      summary: Rotate your own password (verifies the current one first)
+      description: >
+        Remediation hook for future breach checks: when a password appears
+        in a leak, the client sends the user here. Changing the password
+        does not revoke other sessions — sign out other devices separately
+        if that matters.
+      security:
+        - apikey: []
+          bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChangePasswordRequest" }
+      responses:
+        "200":
+          description: Password updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangePasswordResponse" }
+        "400":
+          description: >
+            current_password_incorrect (wrong current password),
+            weak_password, identical password, or password_update_failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
   /functions/v1/login:
     post:
       tags: [Auth]
@@ -1006,13 +1082,21 @@ components:
       type: object
       required: [email, password, full_name]
       properties:
-        email: { type: string, format: email }
+        email: { type: string, format: email, description: "The login identity — strictly required." }
         password: { type: string, minLength: 8, description: "8–72 chars, letters and digits" }
-        full_name: { type: string, maxLength: 120 }
-        phone: { type: string, example: "+254712345678" }
-        role: { type: string, enum: [owner, attendant], default: owner }
-        shop_name: { type: string, description: Creates the shop + owner membership in one flow. }
-        kra_pin: { type: string }
+        full_name: { type: string, maxLength: 120, description: "Profile, receipts and audit trail — strictly required." }
+        phone: { type: string, example: "+254712345678", description: "Optional — kept for the future phone-OTP login and 2FA." }
+        shop_name: { type: string, description: "Owner path: creates the shop + owner membership in the same flow. Optional — the post-login onboarding step can create it later; if shop setup faults the response stays uniform and the client recovers there." }
+        kra_pin: { type: string, description: "Requires shop_name (400 otherwise)." }
+        invite_code: { type: string, minLength: 8, maxLength: 8, description: "Attendant path: single-use code from /invite-attendant, bound to this email. Mutually exclusive with shop_name/kra_pin." }
+        role:
+          type: string
+          enum: [owner, attendant]
+          deprecated: true
+          description: >
+            Removed from the contract: owner is implicit, attendant only
+            via invite_code. Legacy role:"owner" is still accepted;
+            role:"attendant" without a code returns 403 invite_required.
     SignupResponse:
       type: object
       properties:
@@ -1020,22 +1104,49 @@ components:
         data:
           type: object
           properties:
-            user:
-              type: object
-              properties:
-                id: { type: string, format: uuid }
-                email: { type: string }
-                role: { type: string }
-                full_name: { type: string }
-                phone: { type: string }
-            shop:
-              type: object
-              nullable: true
-              properties:
-                shop_id: { type: string, format: uuid }
-                name: { type: string }
-                role: { type: string }
-            session: { $ref: "#/components/schemas/Session" }
+            message:
+              type: string
+              example: "Signup received. If this account is new it is ready — sign in to continue."
+            next_step:
+              type: string
+              enum: [login]
+              description: >
+                Client chains into /login with the same credentials, then
+                queries members (RLS) for shop_id. No session is returned
+                by design — a session here would be an existence oracle.
+    InviteAttendantRequest:
+      type: object
+      required: [shop_id, email]
+      properties:
+        shop_id: { type: string, format: uuid }
+        email: { type: string, format: email, description: The invitee address the code is bound to. }
+    InviteAttendantResponse:
+      type: object
+      properties:
+        ok: { const: true }
+        data:
+          type: object
+          properties:
+            invite_code: { type: string, minLength: 8, maxLength: 8, example: KCJC26NZ }
+            email: { type: string, format: email }
+            shop_id: { type: string, format: uuid }
+            expires_at: { type: string, format: date-time }
+            note: { type: string }
+    ChangePasswordRequest:
+      type: object
+      required: [current_password, new_password]
+      properties:
+        current_password: { type: string }
+        new_password: { type: string, minLength: 8, description: "8–72 chars, letters and digits; must differ from current_password." }
+    ChangePasswordResponse:
+      type: object
+      properties:
+        ok: { const: true }
+        data:
+          type: object
+          properties:
+            password_updated: { const: true }
+            user_id: { type: string, format: uuid }
     LoginEmailRequest:
       type: object
       required: [email, password]

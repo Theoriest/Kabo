@@ -41,9 +41,11 @@ See [`docs/auth-api.md`](auth-api.md) for full payloads.
 
 | Method & path | Purpose |
 |---|---|
-| `POST /signup` | create account (+ optional `shop_name` → shop + owner membership) |
+| `POST /signup` | create account — **uniform 201**, no session (chain into `/login`). Owner: optional `shop_name` → shop + owner membership; attendant: `invite_code` required |
 | `POST /login` | email+password (active); phone+OTP (ready and waiting) |
 | `POST /logout` | revoke session |
+| `POST /change-password` | rotate own password (verifies the current one first) |
+| `POST /invite-attendant` | **owner** issues a one-time attendant invite code (shown once) |
 | `POST /phone-2fa` | `status` / `enroll` / `challenge` / `verify` / `unenroll` |
 
 ## 2. Catalogue & stock
